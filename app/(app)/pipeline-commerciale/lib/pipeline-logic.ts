@@ -199,6 +199,8 @@ export interface CellState {
   val: number;
   // Solo "Confermata - Fatturato": stato di pagamento delle fatture del mese
   pay?: PayLevel;
+  // Note di credito comprese in val (negativo), da mostrare in rosso
+  nc?: number;
 }
 
 // Due livelli di pagamento nella stessa cella (più ordini di un cliente):
@@ -251,6 +253,7 @@ export function summarizeClient(rows: MergedRow[]): MergedRow {
         if (hit) {
           hit.val += cs.val;
           if (hit.pay || cs.pay) hit.pay = mergePay(hit.pay, cs.pay);
+          if (cs.nc) hit.nc = (hit.nc || 0) + cs.nc;
         } else cells[i].push({ ...cs });
         months[i] += cs.val;
       }
@@ -282,7 +285,7 @@ export function mergeOrderRows(rows: PipelineRow[]): MergedRow[] {
     if (r.is_crm || !r.origine) {
       groups.push({
         ...r,
-        _cellStates: r.months.map((v) => (v ? [{ stato: r.stato, val: v }] : [])),
+        _cellStates: r.months.map((v, i) => (v ? [{ stato: r.stato, val: v, ...(r.months_nc?.[i] ? { nc: r.months_nc[i] as number } : {}) }] : [])),
       });
       continue;
     }
@@ -318,7 +321,12 @@ export function mergeOrderRows(rows: PipelineRow[]): MergedRow[] {
       const v = r.months[i];
       if (v) {
         g.months[i] = (g.months[i] || 0) + v;
-        g._cellStates[i].push({ stato: r.stato, val: v, ...(r.months_pay?.[i] ? { pay: r.months_pay[i] } : {}) });
+        g._cellStates[i].push({
+          stato: r.stato,
+          val: v,
+          ...(r.months_pay?.[i] ? { pay: r.months_pay[i] } : {}),
+          ...(r.months_nc?.[i] ? { nc: r.months_nc[i] as number } : {}),
+        });
       }
     }
   }

@@ -193,11 +193,15 @@ function buildDoc(company, Y, invRecs, pianoRecs, main) {
   const companyId = isDig ? 6 : 1;
   // key cliente|origine|stato → { partnerId, months[] }
   const cells = new Map();
-  const add = (partnerId, origine, stato, monthIdx, amount, isInvoice, payState) => {
+  const add = (partnerId, origine, stato, monthIdx, amount, isInvoice, payState, isRefund = false) => {
     const cliente = clientName(partnerId);
     const key = `${cliente}|${origine}|${stato}`;
-    if (!cells.has(key)) cells.set(key, { cliente, origine, stato, partnerId, months: Array(12).fill(0), pay: Array.from({ length: 12 }, () => []), isInvoice });
+    if (!cells.has(key))
+      cells.set(key, { cliente, origine, stato, partnerId, months: Array(12).fill(0), nc: Array(12).fill(0), pay: Array.from({ length: 12 }, () => []), isInvoice });
     cells.get(key).months[monthIdx] += amount;
+    // Note di credito: già sottratte in months (importo negativo), tenute anche
+    // a parte per mostrarle in rosso nella cella (campo months_nc).
+    if (isRefund) cells.get(key).nc[monthIdx] += amount;
     if (payState) cells.get(key).pay[monthIdx].push(payState);
   };
 
@@ -209,7 +213,7 @@ function buildDoc(company, Y, invRecs, pianoRecs, main) {
     // Stato di pagamento solo per le fatture confermate (non note di credito né fatture stornate)
     const ps = inv.payment_state ?? paymentState.get(inv.id);
     const payState = inv.state === "posted" && inv.move_type === "out_invoice" && ps && ps !== "reversed" ? ps : null;
-    add(pid, inv.invoice_origin || "n.d.", stato, m, inv.amount_untaxed_signed, true, payState);
+    add(pid, inv.invoice_origin || "n.d.", stato, m, inv.amount_untaxed_signed, true, payState, inv.move_type === "out_refund");
   }
   for (const r of pianoRecs) {
     if (r.x_studio_company_id?.[0] !== companyId) continue;
@@ -246,6 +250,7 @@ function buildDoc(company, Y, invRecs, pianoRecs, main) {
       ...(isDig && hasTipo ? { tipi_progetto: orderTipi.get(c.origine) || [] } : {}),
       totale,
       ...(c.stato === "Confermata - Fatturato" && c.pay.some((p) => p.length) ? { months_pay: c.pay.map(payLevel) } : {}),
+      ...(c.nc.some((v) => Math.abs(v) >= 0.005) ? { months_nc: c.nc.map((v) => (Math.abs(v) < 0.005 ? null : round2(v))) } : {}),
     });
   }
 
