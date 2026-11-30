@@ -30,6 +30,9 @@ export interface PipelineRow {
   // delle fatture del mese — "paid" (pagate o in pagamento), "partial"
   // (pagamento parziale o misto), "unpaid" (non pagate).
   months_pay?: PayLevel[];
+  // Note di credito del mese (importo negativo), dal 30/11/2026. Sono già
+  // sottratte in months: servono solo a mostrarle in rosso nella cella.
+  months_nc?: (number | null)[];
   totale: number | null;
   nota: string | null;
 }

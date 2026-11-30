@@ -664,6 +664,8 @@ export default function PipelineCommercialePage() {
           let title: string | undefined;
           // Bollino di pagamento delle fatture confermate del mese
           const pay = states.find((s) => s.stato === "Confermata - Fatturato" && s.pay)?.pay ?? null;
+          // Note di credito del mese (già sottratte dall'importo): riga rossa col segno meno
+          const nc = states.reduce((s, x) => s + (x.nc || 0), 0);
           if (states.length === 1) {
             style = { background: colorMap[states[0].stato || ""] || "transparent" };
           } else if (states.length > 1) {
@@ -687,12 +689,20 @@ export default function PipelineCommercialePage() {
                   aria-label={PAY_DOT[pay].label}
                 />
               )}
-              {fmt(cellVal)}
+              <span className={cellVal != null && cellVal < 0 ? "text-red-600" : undefined}>{fmt(cellVal)}</span>
+              {nc < 0 && (
+                <div
+                  className="text-[11px] font-semibold leading-tight text-red-600"
+                  title={`Note di credito del mese: ${fmt(nc)} (già sottratte dall'importo)`}
+                >
+                  NC {fmt(nc)}
+                </div>
+              )}
             </td>
           );
         })}
         <td className="border-b border-gray-200 px-2.5 py-1.5 text-right font-bold tabular-nums text-gray-900" style={{ background: rowBg }}>
-          {fmt(rowTotale)}
+          <span className={rowTotale != null && rowTotale < 0 ? "text-red-600" : undefined}>{fmt(rowTotale)}</span>
         </td>
       </tr>
     );
