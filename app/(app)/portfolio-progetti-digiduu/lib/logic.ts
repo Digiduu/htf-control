@@ -429,7 +429,8 @@ export function buildMonthlyCalendarForGroup(
       dateEnd: g.date_end,
       invoices: g.invoices || [],
       milestones: g.milestones || [],
-      planningByResource: g.planning_future?.by_resource ?? [],
+      // Anche i mesi passati, per mostrare "pian." accanto alle giornate spese
+      planningByResource: [...(g.planning_past?.by_resource ?? []), ...(g.planning_future?.by_resource ?? [])],
       monthlyDays,
     },
     todayISO,
@@ -462,7 +463,7 @@ export function buildMonthlyCalendarForClient(
       dateEnd,
       invoices: groups.flatMap((g) => g.invoices || []),
       milestones: groups.flatMap((g) => g.milestones || []),
-      planningByResource: groups.flatMap((g) => g.planning_future?.by_resource ?? []),
+      planningByResource: groups.flatMap((g) => [...(g.planning_past?.by_resource ?? []), ...(g.planning_future?.by_resource ?? [])]),
       monthlyDays,
     },
     todayISO,

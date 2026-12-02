@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import type { Doc, Group, Invoice, Milestone } from "../lib/types";
 import {
   daysBarInfo,
@@ -112,7 +112,8 @@ export type CashflowValues = Pick<Group, "prop_price" | "prop_days" | "act_rev" 
   toDoLabel?: boolean;
 };
 
-export function CashflowCards({ values: g, highlightKpis = false }: { values: CashflowValues; highlightKpis?: boolean }) {
+// dark (Portfolio): intestazione viola scura come le tabelle delle sezioni numerate.
+export function CashflowCards({ values: g, highlightKpis = false, dark = false }: { values: CashflowValues; highlightKpis?: boolean; dark?: boolean }) {
   const forecastDays = g.act_days + g.plan_days;
   const baselineAvg = g.prop_days ? fmtEUR2(g.prop_price / g.prop_days) : "—";
   const actAvg = g.act_days ? fmtEUR2(g.act_rev / g.act_days) : "—";
@@ -127,6 +128,7 @@ export function CashflowCards({ values: g, highlightKpis = false }: { values: Ca
   return (
     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
       <CashflowCard
+        dark={dark}
         title="Come è stato venduto"
         rows={[
           ["Ricavi baseline", fmtEUR(g.prop_price)],
@@ -135,6 +137,7 @@ export function CashflowCards({ values: g, highlightKpis = false }: { values: Ca
         ]}
       />
       <CashflowCard
+        dark={dark}
         title="Come sta andando (Actual)"
         rows={[
           ["Ricavi actual", fmtEUR(g.act_rev)],
@@ -143,6 +146,7 @@ export function CashflowCards({ values: g, highlightKpis = false }: { values: Ca
         ]}
       />
       <CashflowCard
+        dark={dark}
         title="Cosa manca (Bozze)"
         rows={[
           ["Ricavi in bozza", fmtEUR(g.draft_rev)],
@@ -150,6 +154,7 @@ export function CashflowCards({ values: g, highlightKpis = false }: { values: Ca
         ]}
       />
       <CashflowCard
+        dark={dark}
         title="Come finirà (Forecast)"
         rows={[
           ["Ricavi forecast", fmtEUR(g.fc_rev), false, undefined, consNote],
@@ -182,6 +187,8 @@ export function GroupDetail({
   currentMonth,
   milestonesFirst = false,
   todayISO,
+  numberedSections = false,
+  cashflowReplacement,
 }: {
   group: Group;
   highlightKpis?: boolean;
@@ -191,16 +198,30 @@ export function GroupDetail({
   // Portfolio: le milestone vanno in alto, prima delle fatture.
   milestonesFirst?: boolean;
   todayISO?: string;
+  // Portfolio: sezioni con occhiello numerato e tabelle a intestazione viola.
+  numberedSections?: boolean;
+  // Portfolio: al posto delle quattro schede economiche (es. "vedi sopra"
+  // quando coincidono con il recap del cliente, che ha un solo progetto).
+  cashflowReplacement?: ReactNode;
 }) {
   const sforamento = getAlerts(g).find((a) => a.key === "sforamento");
   const zeroRevFlag = g.act_rev === 0 && g.act_days > 0;
+  // Numerazione delle sezioni nell'ordine in cui compaiono
+  const order = milestonesFirst
+    ? ["milestone", "fatture", "planning", "lavori", "sal", "cert"]
+    : ["fatture", "planning", "milestone", "lavori", "sal", "cert"];
+  const n = (k: string) => order.indexOf(k) + 1;
 
   return (
-    <div className="space-y-4">
-      <CashflowCards
-        values={planningFromMonthStart ? { ...g, toDoLabel: true } : g}
-        highlightKpis={highlightKpis}
-      />
+    <NumberedSections.Provider value={numberedSections}>
+    <div className={`space-y-4 ${numberedSections ? NUMBERED_TABLES : ""}`}>
+      {cashflowReplacement ?? (
+        <CashflowCards
+          values={planningFromMonthStart ? { ...g, toDoLabel: true } : g}
+          highlightKpis={highlightKpis}
+          dark={numberedSections}
+        />
+      )}
 
       {!!g.fc_consuntivi && (
         <div className="rounded-md border-l-4 border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
@@ -270,14 +291,15 @@ export function GroupDetail({
         )}
       </div>
 
-      {milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} />}
-      <InvoiceTable group={g} />
-      <PlanningTable group={g} fromMonthStart={planningFromMonthStart} spentByMonth={spentByMonth} currentMonth={currentMonth} />
-      {!milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} />}
-      <TaskStagesSummary group={g} />
-      <DocSection title="SAL / Stato avanzamento lavori (Teams/SharePoint)" docs={g.sal_docs} emptyIcon="📄" />
-      <DocSection title="Certificato (Teams/SharePoint)" docs={g.cert_docs} emptyIcon="📜" />
+      {milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} index={n("milestone")} />}
+      <InvoiceTable group={g} index={n("fatture")} />
+      <PlanningTable group={g} fromMonthStart={planningFromMonthStart} spentByMonth={spentByMonth} currentMonth={currentMonth} index={n("planning")} />
+      {!milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} index={n("milestone")} />}
+      <TaskStagesSummary group={g} index={n("lavori")} />
+      <DocSection title="SAL / Stato avanzamento lavori (Teams/SharePoint)" docs={g.sal_docs} emptyIcon="📄" index={n("sal")} />
+      <DocSection title="Certificato (Teams/SharePoint)" docs={g.cert_docs} emptyIcon="📜" index={n("cert")} />
     </div>
+    </NumberedSections.Provider>
   );
 }
 
@@ -293,9 +315,32 @@ export function ConsuntiviMark({ note }: { note: string }) {
   );
 }
 
-function CashflowCard({ title, rows }: { title: string; rows: CashflowRow[] }) {
+function CashflowCard({ title, rows, dark = false }: { title: string; rows: CashflowRow[]; dark?: boolean }) {
   const toneClass = (t?: Tone) =>
     t === "bad" ? { row: "bg-red-50", value: "text-red-700" } : t === "good" ? { row: "bg-emerald-50", value: "text-emerald-700" } : { row: "bg-violet-50", value: "text-violet-800" };
+  if (dark) {
+    // Stile delle tabelle delle sezioni numerate (es. Milestone e date):
+    // intestazione viola scura, righe separate da una linea viola chiara.
+    return (
+      <div className="overflow-hidden rounded-md border border-violet-100 bg-white">
+        <h4 className="bg-violet-900 px-3 py-2.5 text-xs font-semibold text-white">{title}</h4>
+        <div className="px-3 py-1">
+          {rows.map(([label, value, highlight, tone, mark]) => (
+            <div
+              key={label}
+              className={`-mx-3 flex justify-between border-b border-violet-100 px-3 py-2 last:border-b-0 ${highlight ? `text-[13px] font-bold text-gray-900 ${toneClass(tone).row}` : "text-[13px] text-gray-700"}`}
+            >
+              <span>
+                {label}
+                {mark && <ConsuntiviMark note={mark} />}
+              </span>
+              <b className={`font-mono tabular-nums ${highlight ? toneClass(tone).value : "text-gray-900"}`}>{value}</b>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-3">
       <h4 className="mb-2 text-[10.5px] font-semibold uppercase tracking-wide text-gray-500">{title}</h4>
@@ -322,7 +367,29 @@ function CashflowCard({ title, rows }: { title: string; rows: CashflowRow[] }) {
   );
 }
 
-function SectionHeader({ title, totals }: { title: string; totals?: string }) {
+// Stile "a sezioni numerate" (solo Portfolio Progetti Digiduu): occhiello
+// viola "01 / TITOLO", titolo grande e tabelle con intestazione viola scura.
+// Attivato da GroupDetail con numberedSections; Report Progetti resta com'è.
+const NumberedSections = createContext(false);
+const NUMBERED_TABLES =
+  "[&_thead_tr]:bg-violet-900 [&_thead_tr]:text-white [&_thead_th]:border-0 [&_thead_th]:px-3 [&_thead_th]:py-2.5 [&_thead_th]:text-xs [&_thead_th]:normal-case [&_thead_th]:tracking-normal [&_thead_th.bg-violet-50]:bg-violet-700 [&_thead_th.bg-violet-50]:text-white [&_tbody_td]:border-violet-100 [&_tbody_td]:px-3 [&_tbody_td]:py-2.5 [&_tbody_td]:text-[13px] [&_table]:overflow-hidden [&_table]:rounded-md";
+
+function SectionHeader({ title, totals, index }: { title: string; totals?: string; index?: number }) {
+  const numbered = useContext(NumberedSections);
+  if (numbered) {
+    return (
+      <div className="mb-3">
+        <div className="text-[11px] font-bold uppercase tracking-[0.18em] text-violet-700">
+          {index != null ? `${String(index).padStart(2, "0")} / ` : ""}
+          {title}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3">
+          <h3 className="text-xl font-bold text-gray-900">{title}</h3>
+          {totals && <span className="font-mono text-xs text-gray-500">{totals}</span>}
+        </div>
+      </div>
+    );
+  }
   return (
     <h4 className="mb-2 flex flex-wrap items-center gap-2.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
       {title}
@@ -331,14 +398,14 @@ function SectionHeader({ title, totals }: { title: string; totals?: string }) {
   );
 }
 
-function InvoiceTable({ group: g }: { group: Group }) {
+function InvoiceTable({ group: g, index }: { group: Group; index?: number }) {
   const rows: Invoice[] = g.invoices || [];
   let totalsTxt = `Emesse ${fmtEUR(g.invoiced_total)} · Pagate ${fmtEUR(g.paid_total)} · In bozza ${fmtEUR(g.draft_total)}`;
   if (g.overdue_total > 0) totalsTxt += ` · Scadute ${fmtEUR(g.overdue_total)}`;
 
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
-      <SectionHeader title="Fatture" totals={totalsTxt} />
+      <SectionHeader title="Fatture" totals={totalsTxt} index={index} />
       {!rows.length ? (
         <p className="text-xs italic text-gray-500">Nessuna fattura collegata all&apos;ordine di vendita.</p>
       ) : (
@@ -414,11 +481,13 @@ function PlanningTable({
   fromMonthStart = false,
   spentByMonth,
   currentMonth,
+  index,
 }: {
   group: Group;
   fromMonthStart?: boolean;
   spentByMonth?: Record<string, number>;
   currentMonth?: string;
+  index?: number;
 }) {
   const plan = g.planning_future;
   // Confronto (Portfolio): nel mese corrente ogni cella mostra "pianificate /
@@ -428,28 +497,54 @@ function PlanningTable({
   const cur = currentMonth || "";
   const spentByRes = showSpent ? g.spent_by_resource : undefined;
   const hasResSpent = !!spentByRes;
-  const spentOf = (name: string) => spentByRes?.[name]?.[cur] || 0;
-  const spentNow = showSpent ? spentByMonth![cur] || 0 : 0;
+  const spentOf = (name: string, m: string = cur) => spentByRes?.[name]?.[m] || 0;
+  const spentIn = (m: string) => (showSpent ? spentByMonth![m] || 0 : 0);
+  const spentNow = spentIn(cur);
   const planned = plan?.by_resource || [];
+  // Mesi passati (dal 01/12/2026): turni di planning_past e giornate spese per
+  // persona prima del mese corrente, mostrati come "pianificate / spese".
+  const pastPlan = showSpent ? g.planning_past?.by_resource || [] : [];
+  const pastPlanOf = (name: string, m: string) => pastPlan.find((r) => r.resource === name)?.days[m] || 0;
+  const pastMonths = showSpent
+    ? [
+        ...new Set([
+          ...(g.planning_past?.months || []),
+          ...Object.values(spentByRes || {}).flatMap((byMonth) => Object.keys(byMonth).filter((m) => m < cur && byMonth[m] > 0)),
+        ]),
+      ]
+        .filter((m) => m < cur)
+        .sort()
+    : [];
   const plannedNames = new Set(planned.map((r) => r.resource));
+  const pastOnly = pastPlan
+    .filter((r) => !plannedNames.has(r.resource))
+    .map((r) => ({ resource: r.resource, role: r.role as string | null, days: {} as Record<string, number>, total: 0, unplanned: false }));
+  const known = new Set([...plannedNames, ...pastOnly.map((r) => r.resource)]);
   const unplanned = hasResSpent
     ? Object.keys(spentByRes!)
-        .filter((n) => !plannedNames.has(n) && spentOf(n) > 0)
+        .filter((n) => !known.has(n) && [cur, ...pastMonths].some((m) => spentOf(n, m) > 0))
         .sort()
         .map((n) => ({ resource: n, role: null as string | null, days: {} as Record<string, number>, total: 0, unplanned: true }))
     : [];
-  const rows = [...planned.map((r) => ({ ...r, unplanned: false })), ...unplanned];
-  const months = [...new Set([...(plan?.months || []), ...(showSpent && spentNow > 0 ? [cur] : [])])].sort();
-  const plannedIn = (m: string) => planned.reduce((a, r) => a + (r.days[m] || 0), 0);
+  // Una persona con più ruoli ha più righe: i mesi passati vanno solo sulla prima
+  const firstRowOf = new Set<string>();
+  const rows = [...planned.map((r) => ({ ...r, unplanned: false })), ...pastOnly, ...unplanned].map((r) => {
+    const first = !firstRowOf.has(r.resource);
+    firstRowOf.add(r.resource);
+    return { ...r, first };
+  });
+  const months = [...new Set([...pastMonths, ...(plan?.months || []), ...(showSpent && spentNow > 0 ? [cur] : [])])].sort();
+  const plannedIn = (m: string) => (m < cur ? pastPlan.reduce((a, r) => a + (r.days[m] || 0), 0) : planned.reduce((a, r) => a + (r.days[m] || 0), 0));
   const title = fromMonthStart ? "Pianificazione dal mese corrente (Planning)" : "Pianificazione residua (Planning)";
   const unit = fromMonthStart ? "gg pianificate" : "gg residue";
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
       <SectionHeader
         title={title}
+        index={index}
         totals={plan?.months?.length ? `${fmtDays(plan.total_days)} ${unit}${plan.slot_count ? ` · ${plan.slot_count} turni` : ""}` : undefined}
       />
-      {!plan || !months.length ? (
+      {!months.length ? (
         <p className="text-xs italic text-gray-500">Nessun turno futuro pianificato nel modulo Planning.</p>
       ) : (
         <div className="overflow-x-auto">
@@ -461,6 +556,7 @@ function PlanningTable({
                   <th key={m} className={`border-b border-gray-200 px-2 py-1.5 text-right ${showSpent && m === cur ? "bg-violet-50 text-violet-700" : ""}`}>
                     {fmtMonth(m)}
                     {showSpent && m === cur && <div className="normal-case tracking-normal">in corso · pian. / spese</div>}
+                    {showSpent && m < cur && <div className="normal-case tracking-normal opacity-80">pian. / spese</div>}
                   </th>
                 ))}
                 <th className="border-b border-gray-200 px-2 py-1.5 text-right">Totale pian.</th>
@@ -482,7 +578,13 @@ function PlanningTable({
                       key={m}
                       className={`border-b border-gray-100 px-2 py-1.5 text-right font-mono tabular-nums text-gray-600 ${showSpent && m === cur ? "bg-violet-50/60" : ""}`}
                     >
-                      {hasResSpent && m === cur ? (
+                      {hasResSpent && m < cur ? (
+                        r.first && (pastPlanOf(r.resource, m) || spentOf(r.resource, m)) ? (
+                          <PlanSpent planned={pastPlanOf(r.resource, m)} spent={spentOf(r.resource, m)} />
+                        ) : (
+                          "—"
+                        )
+                      ) : hasResSpent && m === cur ? (
                         <PlanSpent planned={r.days[m] || 0} spent={spentOf(r.resource)} />
                       ) : r.days[m] ? (
                         <b className="text-gray-900">{fmtDays(r.days[m])}</b>
@@ -492,7 +594,7 @@ function PlanningTable({
                     </td>
                   ))}
                   <td className="border-b border-gray-100 px-2 py-1.5 text-right font-mono font-semibold tabular-nums text-gray-900">
-                    {fmtDays(r.total)}
+                    {r.total ? fmtDays(r.total) : "—"}
                   </td>
                 </tr>
               ))}
@@ -506,10 +608,10 @@ function PlanningTable({
                       key={m}
                       className={`border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums ${m === cur ? "bg-violet-50/60" : ""}`}
                     >
-                      {m === cur ? <PlanSpent planned={plannedIn(m)} spent={spentNow} /> : plannedIn(m) ? fmtDays(plannedIn(m)) : "—"}
+                      {m <= cur ? <PlanSpent planned={plannedIn(m)} spent={spentIn(m)} /> : plannedIn(m) ? fmtDays(plannedIn(m)) : "—"}
                     </td>
                   ))}
-                  <td className="border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums">{fmtDays(plan.total_days)}</td>
+                  <td className="border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums">{fmtDays(plan?.total_days || 0)}</td>
                 </tr>
               </tfoot>
             )}
@@ -536,7 +638,8 @@ function PlanSpent({ planned, spent }: { planned: number; spent: number }) {
   );
 }
 
-function MilestonesTable({ milestones, todayISO }: { milestones: Milestone[]; todayISO?: string }) {
+function MilestonesTable({ milestones, todayISO, index }: { milestones: Milestone[]; todayISO?: string; index?: number }) {
+  const numbered = useContext(NumberedSections);
   const rows = milestones || [];
   const today = todayISO || new Date().toISOString().slice(0, 10);
   const isOverdue = (m: Milestone) => !m.is_reached && !!m.deadline && m.deadline < today;
@@ -544,7 +647,7 @@ function MilestonesTable({ milestones, todayISO }: { milestones: Milestone[]; to
   const showSource = rows.some((m) => m.source);
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
-      <SectionHeader title="Milestone" totals={rows.length ? `${reached}/${rows.length} raggiunte` : undefined} />
+      <SectionHeader title={numbered ? "Milestone e date" : "Milestone"} index={index} totals={rows.length ? `${reached}/${rows.length} raggiunte` : undefined} />
       {!rows.length ? (
         <p className="text-xs italic text-gray-500">Nessuna milestone definita per questo progetto.</p>
       ) : (
@@ -556,13 +659,22 @@ function MilestonesTable({ milestones, todayISO }: { milestones: Milestone[]; to
                 {showSource && <th className="border-b border-gray-200 px-2 py-1.5">Conto</th>}
                 <th className="border-b border-gray-200 px-2 py-1.5">Scadenza</th>
                 <th className="border-b border-gray-200 px-2 py-1.5">Stato</th>
-                <th className="border-b border-gray-200 px-2 py-1.5">Raggiunta il</th>
+                {!numbered && <th className="border-b border-gray-200 px-2 py-1.5">Raggiunta il</th>}
               </tr>
             </thead>
             <tbody>
               {rows.map((m, i) => (
                 <tr key={i}>
-                  <td className="border-b border-gray-100 px-2 py-1.5 text-gray-700">{m.name}</td>
+                  <td className="border-b border-gray-100 px-2 py-1.5 text-gray-700">
+                    {m.name}
+                    {/* Stile numerato: la data di raggiungimento va sotto il nome, con "in ritardo" se oltre la scadenza */}
+                    {numbered && m.is_reached && m.reached_date && (
+                      <div className="text-xs text-gray-500">
+                        raggiunta il {fmtDate(m.reached_date)}
+                        {m.deadline && m.reached_date > m.deadline ? " (in ritardo)" : ""}
+                      </div>
+                    )}
+                  </td>
                   {showSource && <td className="border-b border-gray-100 px-2 py-1.5 text-gray-500">{m.source || "—"}</td>}
                   <td className={`border-b border-gray-100 px-2 py-1.5 ${isOverdue(m) ? "font-semibold text-red-700" : "text-gray-600"}`}>{fmtDate(m.deadline)}</td>
                   <td className="border-b border-gray-100 px-2 py-1.5">
@@ -571,10 +683,10 @@ function MilestonesTable({ milestones, todayISO }: { milestones: Milestone[]; to
                         m.is_reached ? "bg-emerald-50 text-emerald-700" : isOverdue(m) ? "bg-red-100 text-red-700" : "bg-amber-50 text-amber-700"
                       }`}
                     >
-                      {m.is_reached ? "Raggiunta" : isOverdue(m) ? "Scaduta" : "Da raggiungere"}
+                      {m.is_reached ? (numbered ? "Fatta" : "Raggiunta") : isOverdue(m) ? "Scaduta" : "Da raggiungere"}
                     </span>
                   </td>
-                  <td className="border-b border-gray-100 px-2 py-1.5 text-gray-600">{fmtDate(m.reached_date)}</td>
+                  {!numbered && <td className="border-b border-gray-100 px-2 py-1.5 text-gray-600">{fmtDate(m.reached_date)}</td>}
                 </tr>
               ))}
             </tbody>
@@ -585,11 +697,11 @@ function MilestonesTable({ milestones, todayISO }: { milestones: Milestone[]; to
   );
 }
 
-function TaskStagesSummary({ group: g }: { group: Group }) {
+function TaskStagesSummary({ group: g, index }: { group: Group; index?: number }) {
   const stages = g.task_stages || [];
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
-      <SectionHeader title="Lavori per fase" totals={stages.length ? `${g.task_total} lavori totali` : undefined} />
+      <SectionHeader title="Lavori per fase" index={index} totals={stages.length ? `${g.task_total} lavori totali` : undefined} />
       {!stages.length ? (
         <p className="text-xs italic text-gray-500">Nessun lavoro registrato per questo progetto.</p>
       ) : (
@@ -606,10 +718,10 @@ function TaskStagesSummary({ group: g }: { group: Group }) {
   );
 }
 
-function DocSection({ title, docs, emptyIcon }: { title: string; docs: Doc[]; emptyIcon: string }) {
+function DocSection({ title, docs, emptyIcon, index }: { title: string; docs: Doc[]; emptyIcon: string; index?: number }) {
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
-      <SectionHeader title={title} totals={docs.length ? `${docs.length} document${docs.length > 1 ? "i" : "o"}` : undefined} />
+      <SectionHeader title={title} index={index} totals={docs.length ? `${docs.length} document${docs.length > 1 ? "i" : "o"}` : undefined} />
       {!docs.length ? (
         <div className="flex items-center gap-1.5 rounded-md bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
           {emptyIcon} Nessun documento trovato nei Team/SharePoint collegati per questo cliente

@@ -2,9 +2,8 @@
 
 import { useMemo, useState } from "react";
 import type { ProjectLeaderReport } from "../lib/types";
-import { computeYearScopedMetrics, FILTERS, type FilterKey, fmtDays, fmtEUR, fmtEUR2, getAlerts } from "../lib/logic";
+import { computeYearScopedMetrics, fmtDays, fmtEUR, fmtEUR2, getAlerts } from "../lib/logic";
 import { Kpi, KpiGrid } from "../../report-progetti/components/Kpis";
-import FilterTabs from "../../report-progetti/components/FilterTabs";
 import MonthlyCalendarTable from "./MonthlyCalendarTable";
 import MethodNotes from "./MethodNotes";
 
@@ -31,8 +30,14 @@ export default function PortfolioClient({
   todayISO: string;
   analysisNoteByGroupId: Record<number, string>;
 }) {
-  const [selectedPl, setSelectedPl] = useState<string | null>(initialPlName ?? allPls[0]?.pl_name ?? null);
-  const [filter, setFilter] = useState<FilterKey>("attivi");
+  // Nella barra dei PL solo chi ha almeno un progetto attivo (chi ha solo
+  // progetti completati/archiviati, es. un ex responsabile, non compare).
+  const pickablePls = allPls.filter((p) => p.groups.some((g) => g.active));
+  const [selectedPl, setSelectedPl] = useState<string | null>(initialPlName ?? pickablePls[0]?.pl_name ?? allPls[0]?.pl_name ?? null);
+  // Di default solo i progetti aperti (Da fare / In corso); completati e
+  // archiviati si aggiungono con i due pulsanti, indipendenti tra loro.
+  const [showCompleted, setShowCompleted] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   // null = nessun filtro anno (valori sull'intera vita del progetto, come
   // sempre); un anno specifico ricalcola ogni metrica per quell'anno solo —
   // vedi computeYearScopedMetrics per come vengono ripartite le metriche
@@ -43,9 +48,8 @@ export default function PortfolioClient({
 
   const filteredGroups = useMemo(() => {
     if (!pl) return [];
-    const filt = FILTERS.find((f) => f.key === filter)!;
-    return pl.groups.filter(filt.fn);
-  }, [pl, filter]);
+    return pl.groups.filter((g) => (g.active ? g.stage !== "Completato" || showCompleted : showArchived));
+  }, [pl, showCompleted, showArchived]);
 
   const totals = useMemo(() => {
     if (yearFilter) {
@@ -101,7 +105,7 @@ export default function PortfolioClient({
     <div>
       {canPickAnyPl && (
         <div className="mb-4 flex flex-wrap gap-1.5">
-          {allPls.map((p) => (
+          {pickablePls.map((p) => (
             <button
               key={p.pl_name}
               type="button"
@@ -137,7 +141,14 @@ export default function PortfolioClient({
           value={String(filteredGroups.length)}
           sub={`${filteredGroups.filter((g) => g.stage === "In corso").length} in corso · ${filteredGroups.filter((g) => g.stage === "Completato").length} completati`}
         />
-        <Kpi label="Giornate ordinate" value={`${fmtDays(totals.propDays)} gg`} sub="somma proposte (PL&CF)" accent />
+        {/* Giornate spese rapportate alle ordinate (rosso oltre il 100%) */}
+        <Kpi
+          label="Giornate spese / ordinate"
+          value={`${fmtDays(totals.actDays)} / ${totals.propDays ? fmtDays(totals.propDays) : "—"} gg`}
+          sub={totals.propDays ? `${Math.round((totals.actDays / totals.propDays) * 100)}% delle giornate ordinate` : "giornate ordinate non indicate"}
+          accent={!totals.propDays || totals.actDays <= totals.propDays}
+          critical={!!totals.propDays && totals.actDays > totals.propDays}
+        />
         <Kpi label="Ricavi baseline" value={fmtEUR(totals.propPrice)} sub={avgDailyBaseline ? `${avgDailyBaseline} /gg medio` : "somma proposte"} />
         <Kpi label="Ricavi actual" value={fmtEUR(totals.actRev)} sub={avgDailyActual ? `${avgDailyActual} /gg medio` : `${fmtDays(totals.actDays)} gg spese`} good />
         <Kpi label="Ricavi forecast" value={fmtEUR(totals.fcRev)} sub={avgDailyForecast ? `${avgDailyForecast} /gg medio` : "a fine progetto"} />
@@ -155,7 +166,17 @@ export default function PortfolioClient({
       </KpiGrid>
 
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
-        <FilterTabs groups={pl.groups} active={filter} onChange={setFilter} />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded-full bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-700">
+            Da fare e in corso ({pl.groups.filter((g) => g.active && g.stage !== "Completato").length})
+          </span>
+          <ToggleButton on={showCompleted} onClick={() => setShowCompleted((v) => !v)}>
+            Completati ({pl.groups.filter((g) => g.active && g.stage === "Completato").length})
+          </ToggleButton>
+          <ToggleButton on={showArchived} onClick={() => setShowArchived((v) => !v)}>
+            Archiviati ({pl.groups.filter((g) => !g.active).length})
+          </ToggleButton>
+        </div>
         <span className="text-xs text-gray-500">
           {filteredGroups.length} progett{filteredGroups.length === 1 ? "o" : "i"} mostrat
           {filteredGroups.length === 1 ? "o" : "i"}
@@ -173,5 +194,20 @@ export default function PortfolioClient({
 
       <MethodNotes plName={pl.pl_name} plNotes={pl.notes} />
     </div>
+  );
+}
+
+// Pulsante a interruttore (viola pieno quando attivo).
+function ToggleButton({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={on}
+      className={`rounded-full px-3 py-1.5 text-xs font-semibold ${on ? "bg-violet-600 text-white" : "border border-gray-300 bg-white text-gray-600 hover:border-violet-400 hover:text-violet-700"}`}
+    >
+      {on ? "✓ " : "+ "}
+      {children}
+    </button>
   );
 }

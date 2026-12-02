@@ -25,8 +25,15 @@
 // - Pianificazione: planning.slot dal 1° del mese della data di generazione
 //   (ora di Roma) in poi, ore/8 per risorsa, ruolo e mese. Partire dal 1° del
 //   mese (non da oggi) serve a confrontare, nel mese corrente, le giornate
-//   pianificate con quelle già spese. planning.json va quindi scaricato con
-//   start_datetime >= <1° del mese 00:00 Europe/Rome, in UTC>.
+//   pianificate con quelle già spese.
+// - Dal 01/12/2026 anche i mesi passati (planning_past + spent_by_resource),
+//   per confrontare pianificate e spese mese per mese: planning.json,
+//   ts_employee_month.json e ts_task_employee_month.json vanno scaricati dal
+//   1° del mese di 11 mesi prima (finestra di 12 mesi, mese corrente incluso;
+//   es. generazione 2026-12 → start_datetime / date >= 1° dicembre 2025 00:00
+//   Europe/Rome, in UTC "2025-11-30 23:00:00"). I turni prima del mese
+//   corrente finiscono solo in planning_past: giornate da fare, pianificazione
+//   futura e plan_days non cambiano.
 // - Ore mensili e giornate Omaggio/Sospese: account.analytic.line, ore/8.
 // - Documenti SAL/Certificato: non vengono da Odoo, ripresi per id gruppo
 //   dall'ultima generazione esistente.
@@ -87,11 +94,25 @@ const statusById = new Map((optional("project_status.json")?.records || []).map(
 const tsEmployee = optional("ts_employee_month.json")?.groups || [];
 
 const m2oName = (v) => (v ? v[1] : null);
+// Project Leader = "Responsabile progetto" del progetto (user_id), dal
+// 01/12/2026. Prima si usava il Project Leader del contatto cliente
+// (partner_project_leader_id, campo correlato del cliente), che assegnava
+// al PL del cliente anche progetti seguiti da altri (es. le assistenze).
+const projectLeader = (p) => m2oName(p.user_id) || NO_PL;
 // "2026-11-01 07:00:00" (UTC) -> "2026-11-01" nel fuso di Roma
 const romeDate = (utc) => new Date(utc.replace(" ", "T") + "Z").toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
 const asciiSort = (arr) => [...arr].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-const inScope = (p) => !p.is_template && p.stage_id?.[1] !== "Non aggiornare";
+// Fuori dal Portfolio (dal 01/12/2026, su richiesta): progetti interni di
+// Odoo (is_internal_project, es. "Interno NON USARE (SOLO PER FERIE)"),
+// progetti con "non usare" nel nome e "Servizio clienti" (id 471).
+const EXCLUDED_IDS = new Set([471]);
+const inScope = (p) =>
+  !p.is_template &&
+  p.stage_id?.[1] !== "Non aggiornare" &&
+  !p.is_internal_project &&
+  !/non usare/i.test(p.name || "") &&
+  !EXCLUDED_IDS.has(p.id);
 
 // --- Gruppi per Progetto Padre -------------------------------------------
 const buckets = new Map();
@@ -249,7 +270,7 @@ if (BY_ORDER) {
   for (const r of tsTaskEmployee) {
     const i = targetGroup(r.project_id?.[0], r.task_id?.[0]);
     const month = r["date:month"][0].slice(0, 7);
-    if (i == null || !r.employee_id || month < dataAsOf.slice(0, 7)) continue;
+    if (i == null || !r.employee_id) continue;
     const res = (orderSpentByRes[i][r.employee_id[1]] ||= {});
     res[month] = round((res[month] || 0) + r["unit_amount:sum"] / 8);
   }
@@ -332,6 +353,22 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
     total_days: round(sum(by_resource, (r) => r.total)),
     slot_count: future.length,
   };
+  // Turni dei mesi passati (solo per il confronto pianificate / spese)
+  const past = slotsByGroup[bi]
+    .filter((s) => s.start_datetime)
+    .map((s) => ({ ...s, month: romeDate(s.start_datetime).slice(0, 7) }))
+    .filter((s) => s.month < dataAsOf.slice(0, 7));
+  const pastByRes = new Map();
+  for (const s of past) {
+    const resource = m2oName(s.resource_id) || "Non assegnato";
+    const role = ROLE_LABEL[m2oName(s.role_id)] || (m2oName(s.role_id) || "").toUpperCase() || null;
+    if (!pastByRes.has(resource)) pastByRes.set(resource, { resource, role: role || "", days: {}, total: 0 });
+    const r = pastByRes.get(resource);
+    const days = (s.allocated_hours || 0) / 8;
+    r.days[s.month] = round((r.days[s.month] || 0) + days);
+    r.total = round(r.total + days);
+  }
+  const planning_past = { months: asciiSort([...new Set(past.map((s) => s.month))]), by_resource: [...pastByRes.values()] };
 
   // Milestone, fasi dei lavori, ore
   const ms = milestones
@@ -362,7 +399,6 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
   else for (const r of tsEmployee) {
     if (!idSet.has(r.project_id?.[0]) || !r.employee_id) continue;
     const month = r["date:month"][0].slice(0, 7);
-    if (month < dataAsOf.slice(0, 7)) continue;
     const name = r.employee_id[1];
     spentByResource[name] = spentByResource[name] || {};
     spentByResource[name][month] = round((spentByResource[name][month] || 0) + r["unit_amount:sum"] / 8);
@@ -386,7 +422,11 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
   const consuntiviTotal = round(sum(consuntivi, (c) => c.amount), 2);
   const eco = BY_ORDER
     ? {
-        prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate)),
+        // Giornate ordinate: "Quantità totale giornate" degli ordini; se è vuota
+        // su tutti gli ordini del gruppo, le "Ore previste" dei progetti
+        // (allocated_hours) / 8 (dal 01/12/2026, es. IMA DD10353: 480 h = 60 gg);
+        // sotto le 8 ore (es. 1 h segnaposto) restano 0.
+        prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate) || (sum(members, (m) => m.allocated_hours) >= 8 ? sum(members, (m) => m.allocated_hours) / 8 : 0)),
         prop_price: round(sum(liveSo, (s) => s.x_studio_prezzo_indicato_in_proposta), 2),
         act_days: round(sum(Object.values(monthlyDays), (d) => d)),
         act_rev: invoicedTotal,
@@ -409,7 +449,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       };
 
   groups.push({
-    pl_name: m2oName(canon.partner_project_leader_id) || NO_PL,
+    pl_name: projectLeader(canon),
     group: {
       id: canon.id,
       ids,
@@ -445,6 +485,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       draft_total: draftTotal,
       paid_total: round(paidInv - Math.max(0, creditNotes - reversedInv), 2),
       planning_future,
+      planning_past,
       tags: asciiSort(new Set(members.flatMap((m) => (m.tag_ids || []).map((t) => tagNames.get(t)).filter(Boolean)))),
       milestones: ms,
       task_stages,
@@ -475,7 +516,7 @@ const active = projects
   .filter((p) => p.active && !p.is_template && ["Da fare", "In corso"].includes(p.stage_id?.[1]) && !(p.tag_ids || []).includes(NON_AGGIORNARE_TAG_ID))
   .map((p) => ({
     id: p.id,
-    pl_name: m2oName(p.partner_project_leader_id) || NO_PL,
+    pl_name: projectLeader(p),
     project_name: p.name,
     stage: p.stage_id[1],
     is_assistenza: (p.tag_ids || []).includes(ASSISTENZA_TAG_ID),

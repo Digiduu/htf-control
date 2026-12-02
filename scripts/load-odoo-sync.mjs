@@ -165,6 +165,8 @@ async function loadPortfolio(date) {
         baseline_missing: g.baseline_missing ?? null,
         fc_consuntivi: g.fc_consuntivi ?? null,
         fc_consuntivi_lines: g.fc_consuntivi_lines ?? null,
+        // Mesi passati (migration 20261201100000_ppd_planning_past.sql)
+        planning_past: g.planning_past ?? null,
       })),
       { onConflict: "id" }
     ),

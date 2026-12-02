@@ -154,6 +154,7 @@ export default async function PortfolioProgettiDigiduuGroupPage({ params }: { pa
           currentMonth={todayISO.slice(0, 7)}
           milestonesFirst
           todayISO={todayISO}
+          numberedSections
         />
       </div>
     </div>
