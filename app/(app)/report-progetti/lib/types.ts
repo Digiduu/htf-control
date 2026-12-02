@@ -73,6 +73,9 @@ export interface Group {
   // corrente (nome risorsa -> YYYY-MM -> giornate).
   update_status?: string | null;
   spent_by_resource?: Record<string, Record<string, number>>;
+  // Turni di Planning dei mesi passati (ultimi 12 mesi, dal 01/12/2026), per
+  // confrontare pianificate e spese mese per mese. Non entrano nei totali.
+  planning_past?: { months: string[]; by_resource: { resource: string; role: string; days: Record<string, number>; total: number }[] };
   // Ordini di vendita del gruppo senza "Prezzo indicato in proposta".
   baseline_missing?: string[];
   // Previsioni di fattura a consuntivo (piano di fatturazione, stato

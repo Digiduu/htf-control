@@ -52,7 +52,16 @@ export default function MonthCell({ column }: { column: MonthColumn }) {
             {hasEmesso && hasBozza && <span className="ml-1 text-[9px] font-semibold text-blue-500">+prev.</span>}
           </div>
 
-          {column.giornateRegistrate != null && <div className="text-gray-500">{fmtDays(column.giornateRegistrate)} gg</div>}
+          {column.giornateRegistrate != null && (
+            // Spese oltre le pianificate dello stesso mese: in rosso
+            <div
+              className={
+                column.giornatePianificate != null && column.giornateRegistrate > column.giornatePianificate ? "font-semibold text-red-600" : "text-gray-500"
+              }
+            >
+              {fmtDays(column.giornateRegistrate)} gg
+            </div>
+          )}
           {column.giornatePianificate != null && <div className="font-bold text-gray-800">pian. {fmtDays(column.giornatePianificate)} gg</div>}
           {column.isFutureBucket && <div className="text-gray-400">da {fmtMonth(column.month)}</div>}
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Group } from "../lib/types";
 import {
   aggregateDaysBarFromScoped,
@@ -19,7 +19,6 @@ import {
   getDataChecks,
   groupAndSortByClient,
   isBeforeNormalWindow,
-  isClosedGroup,
   odooProjectUrl,
   overdueMilestones,
   stageBadgeClass,
@@ -58,12 +57,12 @@ export default function MonthlyCalendarTable({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [showClosed, setShowClosed] = useState(false);
+  // Filtro cliente: "" = tutti, altrimenti si vede solo la scheda di quel cliente
+  const [clientFilter, setClientFilter] = useState("");
 
-  // Di default solo i progetti aperti: completati/archiviati con il pulsante.
-  const closedCount = allGroups.filter(isClosedGroup).length;
-  const visibleGroups = showClosed ? allGroups : allGroups.filter((g) => !isClosedGroup(g));
-  const groups = visibleGroups;
+  // Quali progetti mostrare (aperti / completati / archiviati) lo decide il
+  // genitore (PortfolioClient) con i suoi pulsanti: qui arrivano già filtrati.
+  const groups = allGroups;
 
   const { startMonth, extended } = computeSharedStartMonth(groups, todayISO);
   const calendarOptions = yearFilter ? { yearFilter } : { forcedStartMonth: startMonth };
@@ -73,6 +72,10 @@ export default function MonthlyCalendarTable({
   const clientGroups = groupAndSortByClient(groups)
     .map((c) => ({ ...c, criticality: clientCriticality(c.groups, monthlyDaysByGroupId, todayISO) }))
     .sort((a, b) => b.criticality.score - a.criticality.score);
+  const clientOptions = clientGroups.map((c) => c.clientName).sort((a, b) => a.localeCompare(b, "it"));
+  // Un cliente scelto che non c'è più (es. cambio filtro) non nasconde tutto
+  const activeClient = clientFilter && clientOptions.includes(clientFilter) ? clientFilter : "";
+  const shownClients = activeClient ? clientGroups.filter((c) => c.clientName === activeClient) : clientGroups;
 
   const currentYear = Number(todayISO.slice(0, 4));
   const earliestYear = groups.reduce((min, g) => {
@@ -111,17 +114,6 @@ export default function MonthlyCalendarTable({
     );
   }
 
-  const closedToggle = closedCount > 0 && (
-    <button
-      type="button"
-      onClick={() => setShowClosed((v) => !v)}
-      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-        showClosed ? "bg-violet-600 text-white" : "border border-gray-300 bg-white text-gray-600 hover:border-violet-400 hover:text-violet-700"
-      }`}
-    >
-      {showClosed ? "Nascondi" : "Mostra"} completati / archiviati ({closedCount})
-    </button>
-  );
 
   return (
     <div>
@@ -151,12 +143,33 @@ export default function MonthlyCalendarTable({
           </button>
         ))}
         <span className="mx-1 h-4 w-px bg-gray-300" aria-hidden />
-        {closedToggle}
+        <label className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500">
+          Cliente:
+          <select
+            value={activeClient}
+            onChange={(e) => setClientFilter(e.target.value)}
+            className={`max-w-[260px] rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+              activeClient ? "border-violet-600 bg-violet-600 text-white" : "border-gray-300 bg-white text-gray-600 hover:border-violet-400"
+            }`}
+          >
+            <option value="">Tutti i clienti ({clientOptions.length})</option>
+            {clientOptions.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </label>
+        {activeClient && (
+          <button type="button" onClick={() => setClientFilter("")} className="text-[11px] font-semibold text-violet-700 hover:underline">
+            × Mostra tutti
+          </button>
+        )}
       </div>
 
       {!groups.length && (
         <div className="mb-2 rounded-lg border border-gray-200 bg-white p-6 text-center text-sm text-gray-500">
-          Nessun progetto aperto: usa &quot;Mostra completati / archiviati&quot; per vedere gli altri.
+          Nessun progetto da fare o in corso: usa i pulsanti Completati / Archiviati per vedere gli altri.
         </div>
       )}
 
@@ -180,18 +193,17 @@ export default function MonthlyCalendarTable({
         </div>
       )}
 
-      <div className="@container overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm" ref={scrollRef}>
+      {/* Contenitore senza bordo: intestazione e ogni cliente sono riquadri separati da uno spazio vuoto */}
+      <div className="@container overflow-x-auto pb-1" ref={scrollRef}>
         <div className="min-w-max">
           {/* Intestazione */}
-          <div className="flex border-b border-gray-200 bg-gray-50 text-[10.5px] font-semibold uppercase tracking-wide text-gray-500">
+          <div className="flex rounded-lg border border-gray-200 bg-gray-50 text-[10.5px] font-semibold uppercase tracking-wide text-gray-500 shadow-sm">
             <div className="sticky left-0 z-10 flex shrink-0 bg-gray-50" style={{ width: FROZEN_WIDTH }}>
               <div className="w-6 px-1 py-2" />
               <div className="flex-1 px-2 py-2">Cliente / Progetto</div>
               <div className="w-[70px] px-2 py-2">Stato</div>
               <div className="w-[150px] px-2 py-2">Giornate spese/ord.</div>
-              <div className="w-[90px] px-2 py-2 text-right">Baseline</div>
-              <div className="w-[90px] px-2 py-2 text-right">Actual</div>
-              <div className="w-[90px] px-2 py-2 text-right">Forecast</div>
+              <div className="w-[150px] px-2 py-2">Ricavo medio a finire</div>
             </div>
             {headerColumns.map((c) => (
               <div
@@ -206,7 +218,7 @@ export default function MonthlyCalendarTable({
             ))}
           </div>
 
-          {clientGroups.map(({ clientName, groups: clientProjects, criticality }) => {
+          {shownClients.map(({ clientName, groups: clientProjects, criticality }) => {
             const clientCalendar = buildMonthlyCalendarForClient(clientProjects, monthlyDaysByGroupId, todayISO, calendarOptions);
             const clientYearScoped = yearFilter
               ? clientProjects.map((g) => computeYearScopedMetrics(g, monthlyDaysByGroupId[g.id] || {}, yearFilter))
@@ -236,13 +248,11 @@ export default function MonthlyCalendarTable({
               ? clientYearScoped.reduce((a, s) => a + s.planDays, 0)
               : clientProjects.reduce((a, g) => a + (g.plan_days || 0), 0);
             const clientConsuntivi = clientProjects.reduce((a, g) => a + (g.fc_consuntivi || 0), 0);
-            const barColor =
-              bar.className === "good" ? "bg-emerald-600" : bar.className === "warning" ? "bg-amber-500" : bar.className === "critical" ? "bg-red-600" : "bg-gray-300";
 
             return (
-              <div key={clientName}>
-                {/* Riga di totale cliente: linea viola spessa per separare un cliente dal precedente */}
-                <div className="flex border-t-4 border-violet-500 bg-violet-50">
+              <div key={clientName} className="mt-5 rounded-lg border-2 border-violet-800 bg-white shadow-sm">
+                {/* Riga di totale cliente */}
+                <div className="flex bg-violet-50">
                   <div className="sticky left-0 z-10 flex shrink-0 items-center bg-violet-50" style={{ width: FROZEN_WIDTH }}>
                     <div className="w-6" />
                     <div className="flex-1 px-2 py-2.5">
@@ -257,20 +267,11 @@ export default function MonthlyCalendarTable({
                       </div>
                     </div>
                     <div className="w-[70px] px-2 py-2.5" />
-                    <div className="w-[150px] px-2 py-2.5">
-                      <div className="h-1.5 overflow-hidden rounded-full bg-gray-200">
-                        <div className={`h-full rounded-full ${barColor}`} style={{ width: `${bar.widthPct}%` }} />
-                      </div>
-                      <div className="mt-0.5 font-mono text-[10.5px] text-gray-500">
-                        {fmtDays(actDays)} / {propDays ? fmtDays(propDays) : "—"} gg
-                        {bar.ratio != null ? ` (${Math.round(bar.ratio * 100)}%)` : ""}
-                      </div>
+                    <div className="w-[150px] px-2 py-2">
+                      <DaysKpi act={actDays} prop={propDays} bar={bar} />
                     </div>
-                    <div className="w-[90px] px-2 py-2.5 whitespace-nowrap text-right font-mono tabular-nums text-gray-700">{fmtEUR(propPrice)}</div>
-                    <div className="w-[90px] px-2 py-2.5 whitespace-nowrap text-right font-mono tabular-nums text-gray-700">{fmtEUR(actRev)}</div>
-                    <div className="w-[90px] px-2 py-2.5 whitespace-nowrap text-right font-mono tabular-nums text-gray-700">
-                      {fmtEUR(fcRev)}
-                      {clientConsuntivi > 0 && <ConsuntiviMark note={`Include ${fmtEUR(clientConsuntivi)} di previsioni da consuntivi`} />}
+                    <div className="w-[150px] px-2 py-2">
+                      <RateKpi fcRev={fcRev} fcDays={actDays + planDays} consuntivi={clientConsuntivi} />
                     </div>
                   </div>
                   {clientCalendar.columns.map((c) => (
@@ -299,6 +300,7 @@ export default function MonthlyCalendarTable({
                         fc_consuntivi: clientConsuntivi,
                       }}
                       highlightKpis
+                      dark
                     />
                     <p className="text-xs text-gray-500">
                       Progetti inclusi: {clientProjects.map((p) => p.name).join(" · ")}
@@ -329,8 +331,6 @@ export default function MonthlyCalendarTable({
                     : g;
                   const gBar = daysBarInfo(displayGroup);
                   const alerts = getAlerts(g);
-                  const gBarColor =
-                    gBar.className === "good" ? "bg-emerald-600" : gBar.className === "warning" ? "bg-amber-500" : gBar.className === "critical" ? "bg-red-600" : "bg-gray-300";
                   const open = expandedId === g.id;
 
                   return (
@@ -385,20 +385,15 @@ export default function MonthlyCalendarTable({
                             </span>
                             {!g.active && <div className="mt-1 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-500">Archiviato</div>}
                           </div>
-                          <div className="w-[150px] px-2 py-3">
-                            <div className="h-1.5 overflow-hidden rounded-full bg-gray-200">
-                              <div className={`h-full rounded-full ${gBarColor}`} style={{ width: `${gBar.widthPct}%` }} />
-                            </div>
-                            <div className="mt-0.5 font-mono text-[10.5px] text-gray-500">
-                              {fmtDays(displayGroup.act_days)} / {displayGroup.prop_days ? fmtDays(displayGroup.prop_days) : "—"} gg
-                              {gBar.ratio != null ? ` (${Math.round(gBar.ratio * 100)}%)` : ""}
-                            </div>
+                          <div className="w-[150px] px-2 py-2">
+                            <DaysKpi act={displayGroup.act_days} prop={displayGroup.prop_days} bar={gBar} />
                           </div>
-                          <div className="w-[90px] px-2 py-3 whitespace-nowrap text-right font-mono tabular-nums text-gray-700">{fmtEUR(displayGroup.prop_price)}</div>
-                          <div className="w-[90px] px-2 py-3 whitespace-nowrap text-right font-mono tabular-nums text-gray-700">{fmtEUR(displayGroup.act_rev)}</div>
-                          <div className="w-[90px] px-2 py-3 whitespace-nowrap text-right font-mono tabular-nums text-gray-700">
-                            {fmtEUR(displayGroup.fc_rev)}
-                            {!!g.fc_consuntivi && <ConsuntiviMark note={`Include ${fmtEUR(g.fc_consuntivi)} di previsioni da consuntivi`} />}
+                          <div className="w-[150px] px-2 py-2">
+                            <RateKpi
+                              fcRev={displayGroup.fc_rev}
+                              fcDays={(displayGroup.act_days || 0) + (displayGroup.plan_days || 0)}
+                              consuntivi={g.fc_consuntivi || 0}
+                            />
                           </div>
                         </div>
                         {calendar.columns.map((c) => (
@@ -495,6 +490,14 @@ export default function MonthlyCalendarTable({
                               currentMonth={todayISO.slice(0, 7)}
                               milestonesFirst
                               todayISO={todayISO}
+                              numberedSections
+                              cashflowReplacement={
+                                clientProjects.length === 1 ? (
+                                  <div className="rounded-md border border-dashed border-violet-300 bg-violet-50/60 px-3.5 py-2.5 text-sm text-violet-900">
+                                    <b>Schede economiche: vedi sopra</b> nel Recap cliente. Il cliente ha un solo progetto, quindi i valori coincidono.
+                                  </div>
+                                ) : undefined
+                              }
                             />
                           </div>
                         </div>
@@ -508,6 +511,52 @@ export default function MonthlyCalendarTable({
         </div>
       </div>
     </div>
+  );
+}
+
+// Riquadro KPI delle colonne di sintesi: valore grande colorato, etichetta sotto.
+function KpiBox({ value, sub, tone, title }: { value: ReactNode; sub: string; tone: "good" | "warn" | "bad" | "neutral"; title?: string }) {
+  const color = tone === "good" ? "text-emerald-700" : tone === "warn" ? "text-amber-600" : tone === "bad" ? "text-red-700" : "text-violet-800";
+  return (
+    <div className="rounded-md border-t-2 border-violet-600 bg-white px-2 py-1.5 shadow-sm" title={title}>
+      <div className={`whitespace-nowrap text-[16px] font-extrabold leading-tight tabular-nums ${color}`}>{value}</div>
+      <div className="text-[10px] leading-snug text-gray-500">{sub}</div>
+    </div>
+  );
+}
+
+// Giornate spese / ordinate: colore della barra di avanzamento (verde entro,
+// arancio vicino, rosso oltre le ordinate).
+function DaysKpi({ act, prop, bar }: { act: number; prop: number; bar: { className: string; ratio: number | null } }) {
+  const tone = bar.className === "good" ? "good" : bar.className === "warning" ? "warn" : bar.className === "critical" ? "bad" : "neutral";
+  return (
+    <KpiBox
+      value={`${fmtDays(act)} / ${prop ? fmtDays(prop) : "—"} gg`}
+      sub={`giornate spese / ordinate${bar.ratio != null ? ` · ${Math.round(bar.ratio * 100)}%` : ""}`}
+      tone={tone}
+    />
+  );
+}
+
+// Ricavo medio a finire = ricavi forecast / giornate forecast (spese +
+// pianificate da fare), cioè il ricavo medio/gg forecast delle schede.
+// Sotto i 700 €/gg rosso, sopra verde; €/h su giornate da 8 ore.
+function RateKpi({ fcRev, fcDays, consuntivi }: { fcRev: number; fcDays: number; consuntivi: number }) {
+  const rate = fcDays ? fcRev / fcDays : null;
+  if (rate == null) return <KpiBox value="—" sub="ricavo medio a finire" tone="neutral" />;
+  const eur = (v: number, d = 0) => v.toLocaleString("it-IT", { maximumFractionDigits: d });
+  return (
+    <KpiBox
+      value={
+        <>
+          {eur(rate)} €/gg
+          {consuntivi > 0 && <ConsuntiviMark note={`Include ${fmtEUR(consuntivi)} di previsioni da consuntivi`} />}
+        </>
+      }
+      sub={`ricavo medio a finire · ${eur(rate / 8, 1)} €/h`}
+      tone={rate < 700 ? "bad" : "good"}
+      title={`Ricavi forecast ${fmtEUR(fcRev)} / ${fmtDays(fcDays)} gg forecast`}
+    />
   );
 }
 
