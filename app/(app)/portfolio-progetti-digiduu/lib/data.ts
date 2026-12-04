@@ -188,6 +188,7 @@ export async function fetchVisibleGroups(supabase: SupabaseClient, onlyGroupId?:
       fc_consuntivi_lines: g.fc_consuntivi_lines ?? undefined,
       planning_past: g.planning_past ?? undefined,
       assistenza_excluded: g.assistenza_excluded ?? undefined,
+      so_lines: g.so_lines ?? undefined,
     } satisfies Group;
 
     const monthlyDays: Record<string, number> = {};

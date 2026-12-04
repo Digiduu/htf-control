@@ -191,6 +191,7 @@ export function GroupDetail({
   cashflowReplacement,
   hideNotes = false,
   afterCashflow,
+  collapsibleInvoices = false,
 }: {
   group: Group;
   highlightKpis?: boolean;
@@ -210,6 +211,8 @@ export function GroupDetail({
   hideNotes?: boolean;
   // Nuovo portfolio: contenuto subito sotto le schede economiche.
   afterCashflow?: ReactNode;
+  // Nuovo portfolio: tabella fatture chiusa, si apre con "Esplodi fatture".
+  collapsibleInvoices?: boolean;
 }) {
   const sforamento = getAlerts(g).find((a) => a.key === "sforamento");
   const zeroRevFlag = g.act_rev === 0 && g.act_days > 0;
@@ -320,7 +323,7 @@ export function GroupDetail({
       </div>
 
       {milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} index={n("milestone")} />}
-      <InvoiceTable group={g} index={n("fatture")} />
+      <InvoiceTable group={g} index={n("fatture")} collapsible={collapsibleInvoices} />
       <PlanningTable group={g} fromMonthStart={planningFromMonthStart} spentByMonth={spentByMonth} currentMonth={currentMonth} index={n("planning")} />
       {!milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} index={n("milestone")} />}
       <TaskStagesSummary group={g} index={n("lavori")} />
@@ -426,15 +429,26 @@ function SectionHeader({ title, totals, index }: { title: string; totals?: strin
   );
 }
 
-function InvoiceTable({ group: g, index }: { group: Group; index?: number }) {
+function InvoiceTable({ group: g, index, collapsible = false }: { group: Group; index?: number; collapsible?: boolean }) {
   const rows: Invoice[] = g.invoices || [];
+  const [expanded, setExpanded] = useState(!collapsible);
   let totalsTxt = `Emesse ${fmtEUR(g.invoiced_total)} · Pagate ${fmtEUR(g.paid_total)} · In bozza ${fmtEUR(g.draft_total)}`;
   if (g.overdue_total > 0) totalsTxt += ` · Scadute ${fmtEUR(g.overdue_total)}`;
 
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
       <SectionHeader title="Fatture" totals={totalsTxt} index={index} />
-      {!rows.length ? (
+      {collapsible && rows.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className={`mb-2 rounded-full px-4 py-1.5 text-xs font-bold shadow-sm ${expanded ? "bg-fuchsia-600 text-white" : "bg-gradient-to-r from-violet-600 to-pink-500 text-white hover:opacity-90"}`}
+        >
+          {expanded ? "▾ Chiudi fatture" : `▸ Esplodi fatture (${rows.length})`}
+        </button>
+      )}
+      {!expanded ? null : !rows.length ? (
         <p className="text-xs italic text-gray-500">Nessuna fattura collegata all&apos;ordine di vendita.</p>
       ) : (
         <div className="overflow-x-auto">

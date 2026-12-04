@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
+import { Fragment } from "react";
 import type { Group } from "../lib/types";
+import type { SoLineDetail } from "../../report-progetti/lib/types";
 import {
   buildMonthlyCalendarForGroup,
   clientNameOf,
@@ -461,6 +463,7 @@ function ProjectCard({
   onToggle: () => void;
 }) {
   const [showMonths, setShowMonths] = useState(false);
+  const [showRevenue, setShowRevenue] = useState(false);
   const status = g.update_status ? UPDATE_STATUS[g.update_status] : null;
   return (
     <section id={`prj-${g.id}`} className={`scroll-mt-4 overflow-hidden rounded-2xl border bg-white shadow-sm ${open ? "border-fuchsia-300 shadow-fuchsia-100" : "border-violet-100"}`}>
@@ -496,22 +499,171 @@ function ProjectCard({
             todayISO={todayISO}
             numberedSections
             hideNotes
+            collapsibleInvoices
             afterCashflow={
               <div>
-                <button
-                  type="button"
-                  onClick={() => setShowMonths((v) => !v)}
-                  className={`rounded-full px-4 py-2 text-xs font-bold shadow-sm ${showMonths ? "bg-fuchsia-600 text-white" : "bg-gradient-to-r from-violet-600 to-pink-500 text-white hover:opacity-90"}`}
-                >
-                  {showMonths ? "▾ Chiudi andamento mensile" : "▸ Esplodi andamento mensile: ricavo medio / gg spese / cumulato"}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <ExplodeButton on={showMonths} onClick={() => setShowMonths((v) => !v)}>
+                    {showMonths ? "▾ Chiudi andamento mensile" : "▸ Esplodi andamento mensile: ricavo medio / gg spese / cumulato"}
+                  </ExplodeButton>
+                  <ExplodeButton on={showRevenue} onClick={() => setShowRevenue((v) => !v)}>
+                    {showRevenue ? "▾ Chiudi dettaglio ricavi" : "▸ Esplodi dettaglio ricavi"}
+                  </ExplodeButton>
+                </div>
                 {showMonths && <MonthsStrip g={g} monthlyDays={monthlyDays} todayISO={todayISO} />}
+                {showRevenue && <RevenueByLine g={g} />}
               </div>
             }
           />
         </div>
       )}
     </section>
+  );
+}
+
+function ExplodeButton({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-expanded={on}
+      className={`rounded-full px-4 py-2 text-xs font-bold shadow-sm ${on ? "bg-fuchsia-600 text-white" : "bg-gradient-to-r from-violet-600 to-pink-500 text-white hover:opacity-90"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function RateValue({ value }: { value: number | null }) {
+  if (value == null) return <span className="text-[#80779a]">—</span>;
+  return (
+    <span className={`font-bold ${value < LOW_REVENUE_THRESHOLD ? "text-rose-600" : "text-emerald-600"}`}>
+      {Math.round(value).toLocaleString("it-IT")} €/gg
+    </span>
+  );
+}
+
+// Dettaglio ricavi per voce d'ordine: fatturato (confermato + bozza) messo in
+// relazione con le giornate a foglio ore registrate su quella voce.
+function RevenueByLine({ g }: { g: Group }) {
+  const [openRow, setOpenRow] = useState<number | null>(null);
+  if (!g.so_lines)
+    return (
+      <p className="mt-3 rounded-xl border border-violet-100 bg-white px-4 py-3 text-sm text-[#80779a]">
+        Dettaglio per voce d&apos;ordine non ancora disponibile per questi dati: arriva con il prossimo aggiornamento.
+      </p>
+    );
+  const lines: SoLineDetail[] = g.so_lines;
+  if (!lines.length)
+    return (
+      <p className="mt-3 rounded-xl border border-violet-100 bg-white px-4 py-3 text-sm text-[#80779a]">
+        Nessuna voce d&apos;ordine collegata a questa scheda.
+      </p>
+    );
+  const tot = lines.reduce(
+    (a, l) => ({ ordered: a.ordered + l.ordered, invoiced: a.invoiced + l.invoiced, draft: a.draft + l.draft, days: a.days + l.days }),
+    { ordered: 0, invoiced: 0, draft: 0, days: 0 }
+  );
+  const rate = (rev: number, days: number) => (days > 0.01 ? rev / days : null);
+  const unlinked = g.act_days - tot.days;
+  return (
+    <div className="mt-3 overflow-x-auto rounded-xl border border-violet-100 bg-white">
+      <table className="w-full min-w-[880px] text-xs">
+        <thead className="bg-gradient-to-r from-violet-50 to-pink-50 text-[10.5px] uppercase tracking-wide text-[#80779a]">
+          <tr>
+            <th className="px-3 py-2 text-left font-semibold">Ordine</th>
+            <th className="px-3 py-2 text-left font-semibold">Voce d&apos;ordine</th>
+            <th className="px-2 py-2 text-right font-semibold">Ordinato</th>
+            <th className="px-2 py-2 text-right font-semibold">Fatturato</th>
+            <th className="px-2 py-2 text-right font-semibold">In bozza</th>
+            <th className="px-2 py-2 text-right font-semibold">Gg sulla voce</th>
+            <th className="px-2 py-2 text-right font-semibold">Ricavo medio</th>
+            <th className="px-3 py-2 text-left font-semibold">Ultima fattura</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((l, i) => {
+            const last = l.invoices.length ? l.invoices[l.invoices.length - 1] : null;
+            const isOpen = openRow === i;
+            const clickable = l.invoices.length > 0;
+            return (
+              <Fragment key={i}>
+                <tr
+                  onClick={() => clickable && setOpenRow(isOpen ? null : i)}
+                  className={`border-t border-violet-50 ${clickable ? "cursor-pointer hover:bg-pink-50/50" : ""} ${isOpen ? "bg-pink-50/60" : ""}`}
+                >
+                  <td className="whitespace-nowrap px-3 py-1.5 text-[#534a66]">{l.order}</td>
+                  <td className="px-3 py-1.5">
+                    {clickable && <span className="mr-1 text-[#80779a]">{isOpen ? "▾" : "▸"}</span>}
+                    {l.name || "—"}
+                    {l.canone && <span className="ml-1.5 rounded-full bg-violet-100 px-1.5 text-[10px] font-semibold text-violet-700">canone</span>}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{fmtEUR(l.ordered)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-semibold tabular-nums">{fmtEUR(l.invoiced)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-sky-700">{l.draft ? fmtEUR(l.draft) : "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{l.days ? fmtDays(l.days) : "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">
+                    <RateValue value={rate(l.invoiced + l.draft, l.days)} />
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-[#534a66]">
+                    {last ? `${last.number || "bozza"} · ${fmtDate(last.date)} · ${fmtEUR(last.amount)}` : "—"}
+                  </td>
+                </tr>
+                {isOpen && (
+                  <tr className="bg-pink-50/40">
+                    <td />
+                    <td colSpan={7} className="px-3 pb-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {l.invoices.map((inv, k) => (
+                          <span
+                            key={k}
+                            className={`rounded-full border px-2 py-0.5 tabular-nums ${
+                              inv.state === "draft"
+                                ? "border-sky-200 bg-sky-50 text-sky-700"
+                                : inv.amount < 0
+                                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                                  : "border-violet-200 bg-white text-violet-800"
+                            }`}
+                          >
+                            {inv.number || "bozza"} · {fmtDate(inv.date)} · {fmtEUR(inv.amount)}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            );
+          })}
+        </tbody>
+        <tfoot className="border-t-2 border-violet-200 font-bold">
+          <tr>
+            <td className="px-3 py-2" colSpan={2}>
+              Totale voci
+            </td>
+            <td className="px-2 py-2 text-right tabular-nums">{fmtEUR(tot.ordered)}</td>
+            <td className="px-2 py-2 text-right tabular-nums">{fmtEUR(tot.invoiced)}</td>
+            <td className="px-2 py-2 text-right tabular-nums text-sky-700">{tot.draft ? fmtEUR(tot.draft) : "—"}</td>
+            <td className="px-2 py-2 text-right tabular-nums">{fmtDays(tot.days)}</td>
+            <td className="px-2 py-2 text-right tabular-nums">
+              <RateValue value={rate(tot.invoiced + tot.draft, tot.days)} />
+            </td>
+            <td />
+          </tr>
+        </tfoot>
+      </table>
+      <p className="border-t border-violet-50 px-3 py-2 text-[11px] text-[#80779a]">
+        Ricavo medio = (fatturato + in bozza) ÷ giornate a foglio ore registrate su quella voce d&apos;ordine (ore ÷ 8, su
+        tutti i progetti). Clic su una voce per vedere tutte le sue fatture.
+        {unlinked > 0.5 && (
+          <>
+            {" "}
+            <b className="text-amber-700">{fmtDays(unlinked)} gg spese della scheda non risultano su queste voci</b> (attività
+            senza voce d&apos;ordine o collegate a voci di altri ordini).
+          </>
+        )}
+      </p>
+    </div>
   );
 }
 

@@ -183,6 +183,56 @@ for (const l of optional("invoice_lines.json")?.records || []) {
   canoneByMove.set(l.move_id[0], (canoneByMove.get(l.move_id[0]) || 0) + (l.price_subtotal || 0));
 }
 
+// --- Dettaglio ricavi per voce d'ordine (dal 04/12/2026, facoltativo) ------
+// Per il pulsante "Esplodi dettaglio ricavi": per ogni riga degli ordini della
+// scheda, fatturato (confermato / in bozza) e ore a foglio ore registrate su
+// quella riga (account.analytic.line.so_line), quindi il ricavo medio/gg.
+// File (tutti sugli ordini del portfolio):
+// - so_line_detail.json: sale.order.line [order_id in ordini, display_type = false],
+//   campi order_id, name, price_subtotal, untaxed_amount_invoiced, product_uom_qty, is_downpayment
+// - so_invoice_lines.json: account.move.line [sale_line_ids.order_id in ordini,
+//   parent_state in (posted, draft), display_type = product], campi
+//   sale_line_ids, price_subtotal, parent_state, date, move_name, move_type
+// - ts_so_line_month.json: aggregate account.analytic.line [so_line.order_id in
+//   ordini, project_id != false] per so_line, date:month, somma unit_amount
+const soLineRecs = optional("so_line_detail.json")?.records || null;
+const soLinesByOrder = new Map();
+if (soLineRecs) {
+  const invBySoLine = new Map();
+  for (const l of optional("so_invoice_lines.json")?.records || []) {
+    const sign = l.move_type === "out_refund" ? -1 : 1;
+    for (const id of l.sale_line_ids || []) {
+      const list = invBySoLine.get(id) || [];
+      list.push({ number: l.move_name || null, date: l.date || null, state: l.parent_state, amount: round(sign * (l.price_subtotal || 0), 2) });
+      invBySoLine.set(id, list);
+    }
+  }
+  const hoursBySoLine = new Map();
+  for (const g of optional("ts_so_line_month.json")?.groups || []) {
+    if (!g.so_line) continue;
+    hoursBySoLine.set(g.so_line[0], (hoursBySoLine.get(g.so_line[0]) || 0) + (g["unit_amount:sum"] || 0));
+  }
+  for (const l of [...soLineRecs].sort((a, b) => a.id - b.id)) {
+    const inv = (invBySoLine.get(l.id) || []).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    const posted = inv.filter((i) => i.state === "posted");
+    const hours = hoursBySoLine.get(l.id) || 0;
+    const row = {
+      order: l.order_id?.[1] || null,
+      name: (l.name || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join(" · ").slice(0, 160),
+      ordered: round(l.price_subtotal || 0, 2),
+      invoiced: round(sum(posted, (i) => i.amount), 2),
+      draft: round(sum(inv.filter((i) => i.state === "draft"), (i) => i.amount), 2),
+      days: round(hours / 8, 4),
+      canone: CANONE.test(l.name || ""),
+      invoices: inv.map(({ number, date, state, amount }) => ({ number, date, state, amount })),
+    };
+    if (!row.ordered && !row.invoiced && !row.draft && !row.days) continue;
+    const key = l.order_id?.[0];
+    if (!soLinesByOrder.has(key)) soLinesByOrder.set(key, []);
+    soLinesByOrder.get(key).push(row);
+  }
+}
+
 // --- Logica "per ordine di vendita" (attiva se ci sono i file facoltativi) ---
 // - Baseline: x_studio_prezzo_indicato_in_proposta ("Prezzo indicato in
 //   proposta") e x_studio_quantit_totale_giornate ("Quantità totale
@@ -599,6 +649,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
         : null,
       omaggio_days: notaDays("Omaggio"),
       sospese_days: notaDays("Sospese"),
+      so_lines: soLineRecs ? ownSoIds.flatMap((id) => soLinesByOrder.get(id) || []) : null,
     },
   });
 }

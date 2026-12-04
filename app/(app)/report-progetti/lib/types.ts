@@ -127,6 +127,20 @@ export interface Group {
   // totale (vedi migration 20261009140000_ppd_omaggio_sospese.sql).
   omaggio_days: number;
   sospese_days: number;
+  // Portfolio (dal 04/12/2026): dettaglio per voce degli ordini della scheda,
+  // fatturato e giornate a foglio ore registrate su quella voce.
+  so_lines?: SoLineDetail[] | null;
+}
+
+export interface SoLineDetail {
+  order: string | null;
+  name: string;
+  ordered: number;
+  invoiced: number;
+  draft: number;
+  days: number;
+  canone: boolean;
+  invoices: { number: string | null; date: string | null; state: "posted" | "draft"; amount: number }[];
 }
 
 export interface ProjectLeaderReport {
