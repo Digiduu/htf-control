@@ -123,6 +123,14 @@ export async function requireCapacityAccess(): Promise<Profile> {
   return profile;
 }
 
+// Vecchia pagina del Portfolio Progetti Digiduu (sostituita il 04/12/2026):
+// resta visibile solo a questi indirizzi, per confronto.
+const OLD_PORTFOLIO_EMAILS = ["c.rossetto@digiduu.it", "c.rossetto@oriens.consulting"];
+
+export function canSeeOldPortfolio(profile: Profile | null): boolean {
+  return !!profile && OLD_PORTFOLIO_EMAILS.includes(profile.email.toLowerCase());
+}
+
 // Report Assistenza Digiduu: stessa logica di Capacity, lista di email
 // propria (anche utenti non superadmin, a prescindere da "Accesso moduli").
 const REPORT_ASSISTENZA_EMAILS = [

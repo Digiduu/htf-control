@@ -47,10 +47,11 @@ const navItems = [
     ),
   },
   {
-    href: "/portfolio-progetti-digiduu/nuovo",
-    label: "Portfolio Progetti (nuovo)",
-    // Nuova pagina unica (filtri per Project Leader e cliente), stessi dati e
-    // stessa RLS di "Portfolio Progetti Digiduu".
+    href: "/portfolio-progetti-digiduu/vecchia",
+    label: "Portfolio Progetti Digiduu (vecchia)",
+    // Versione precedente del Portfolio: solo per chi passa canSeeOldPortfolio()
+    // (controllo reale anche nella pagina, vedi vecchia/page.tsx).
+    previewOnly: "oldPortfolio" as const,
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -165,6 +166,7 @@ export default function Sidebar({
   canSeeCapacity = false,
   canSeeReportAssistenza = false,
   canSeeAllineamentiSales = false,
+  canSeeOldPortfolio = false,
 }: {
   role: UserRole;
   moduleAccess?: ModuleAccess;
@@ -172,6 +174,7 @@ export default function Sidebar({
   canSeeCapacity?: boolean;
   canSeeReportAssistenza?: boolean;
   canSeeAllineamentiSales?: boolean;
+  canSeeOldPortfolio?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -199,7 +202,7 @@ export default function Sidebar({
   const allowedHrefsByModuleAccess: Record<ModuleAccess, string[] | null> = {
     all: null, // null = nessuna restrizione
     pipeline_commerciale_only: ["/pipeline-commerciale"],
-    digiduu: ["/pipeline-commerciale", "/portfolio-progetti-digiduu", "/portfolio-progetti-digiduu/nuovo"],
+    digiduu: ["/pipeline-commerciale", "/portfolio-progetti-digiduu"],
     oriens: ["/pipeline-commerciale", "/report-progetti-oriens"],
     // Solo le voci in anteprima concesse per email (Report Assistenza)
     report_assistenza_only: [],
@@ -207,7 +210,13 @@ export default function Sidebar({
   const allowedHrefs = role === "superadmin" ? null : allowedHrefsByModuleAccess[moduleAccess];
   const visibleNavItems = navItems.filter((item) =>
     item.previewOnly
-      ? (item.previewOnly === "capacity" ? canSeeCapacity : item.previewOnly === "sales" ? canSeeAllineamentiSales : canSeeReportAssistenza)
+      ? item.previewOnly === "capacity"
+        ? canSeeCapacity
+        : item.previewOnly === "sales"
+          ? canSeeAllineamentiSales
+          : item.previewOnly === "oldPortfolio"
+            ? canSeeOldPortfolio
+            : canSeeReportAssistenza
       : (!allowedHrefs || allowedHrefs.includes(item.href)) && (!item.requiresGlobal || role === "superadmin" || visibilityGroup === "global")
   );
 

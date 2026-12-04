@@ -20,7 +20,7 @@ import {
   UPDATE_STATUS,
 } from "../lib/logic";
 import { GroupDetail } from "../../report-progetti/components/GroupRow";
-import MonthCell from "../components/MonthCell";
+import MonthCell from "./MonthCell";
 
 export interface PortfolioRow {
   group: Group;
@@ -253,8 +253,8 @@ export default function NewPortfolioClient({
       <header className="rounded-2xl bg-gradient-to-r from-violet-800 via-fuchsia-700 to-pink-500 px-5 py-5 text-white shadow-lg shadow-fuchsia-200">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-pink-100">Digiduu · prova nuova grafica</div>
-            <h1 className="mt-1 text-2xl font-bold">Portfolio Progetti</h1>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-pink-100">Digiduu</div>
+            <h1 className="mt-1 text-2xl font-bold">Portfolio Progetti Digiduu</h1>
             <p className="mt-1 max-w-2xl text-sm text-pink-50/90">
               Progetti padre per Project Leader e cliente. Esclusi i progetti con tag &quot;Progetti Interni&quot;.
             </p>
