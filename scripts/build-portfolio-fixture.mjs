@@ -159,8 +159,12 @@ const bucketList = [...buckets.values()].map(({ padre, members }) => {
 // i suoi turni di Planning e le sue "Ore previste" non contano nel progetto,
 // e nemmeno le righe di fattura "Canone / Assistenza" degli ordini del gruppo
 // (invoice_lines.json, facoltativo: account.move.line [sale_line_ids.order_id
-// in <ordini dei gruppi misti>, price_subtotal != 0], campi id, move_id,
-// product_id, price_subtotal). Si seguono nel Report Assistenza.
+// in <tutti gli ordini del portfolio>, parent_state != cancel,
+// price_subtotal != 0, product_id.name ilike "canone" | "assistenza"], campi
+// id, move_id, product_id, price_subtotal). Si seguono nel Report Assistenza.
+// Dal 04/12/2026 i canoni sono esclusi dai ricavi di OGNI scheda di progetto
+// (anche senza progetto di Assistenza agganciato, es. IMA, AMG, Service43) e
+// restano solo nelle schede di sola assistenza.
 const isAssistenza = (p) => /assistenza/i.test(p.name || "");
 const assProj = new Set();
 for (const b of bucketList) {
@@ -322,8 +326,28 @@ if (BY_ORDER) {
   }
 }
 
+// Ordine collegato a più schede (es. Brombal DD10013 su "Affiancamento" e
+// "Assistenza", GMA DD10118 anche su una scheda archiviata): valori economici
+// (fatture, baseline, consuntivi) in UNA sola scheda, la "proprietaria":
+// prima una scheda di progetto attiva, poi di progetto, poi attiva. Le righe
+// di canone vanno invece alla scheda di sola assistenza, se c'è.
+const isAssGroup = (b) => b.members.every(isAssistenza);
+const soOwner = new Map();
+const soAssOwner = new Map();
+for (const [so, list] of orderGroups) {
+  if (list.length < 2) continue;
+  const pick = (fn) => list.find((i) => fn(bucketList[i]));
+  const proj = (b) => !isAssGroup(b);
+  const act = (b) => b.members.some((m) => m.active);
+  soOwner.set(so, pick((b) => proj(b) && act(b)) ?? pick(proj) ?? pick(act) ?? list[0]);
+  const a = pick((b) => isAssGroup(b) && act(b)) ?? pick(isAssGroup);
+  if (a != null) soAssOwner.set(so, a);
+}
+const ownsSo = (bi, so) => !soOwner.has(so) || soOwner.get(so) === bi;
+
 const groups = [];
 for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
+  const assGroup = isAssGroup(bucketList[bi]);
   const canon = (padre && members.find((m) => m.name === padre)) || members[0];
   const idSet = new Set(ids);
 
@@ -345,16 +369,32 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
     const s = saleOrders.get(id);
     return { id, name: s?.name ?? null, date_start: s?.date_order ? s.date_order.slice(0, 10) : null, date_end: s?.x_studio_data_fine_progetto || null };
   });
-  const invIds = [...new Set(soIds.flatMap((id) => saleOrders.get(id)?.invoice_ids || []))];
-  const invoices = invIds
+  // Quota di ogni fattura che conta nei ricavi di questa scheda, e canoni
+  // esclusi (solo la scheda proprietaria li segnala, per non duplicarli).
+  const shareOf = new Map();
+  const canoneOut = new Map();
+  for (const so of soIds) {
+    for (const id of saleOrders.get(so)?.invoice_ids || []) {
+      const m = moves.get(id);
+      if (!m || shareOf.has(id)) continue;
+      const can = Math.min(canoneByMove.get(id) || 0, m.amount_untaxed || 0);
+      const proj = (m.amount_untaxed || 0) - can;
+      const owner = ownsSo(bi, so);
+      const canHere = assGroup && (!soAssOwner.has(so) || soAssOwner.get(so) === bi);
+      const share = (owner ? proj : 0) + (canHere ? can : 0);
+      if (!owner && !share) continue; // fattura di un ordine che appartiene a un'altra scheda
+      shareOf.set(id, round(share, 2));
+      if (owner && !assGroup && can) canoneOut.set(id, round(can, 2));
+    }
+  }
+  const invoices = [...shareOf.keys()]
     .map((id) => moves.get(id))
     .filter((m) => m && m.state !== "cancel")
     .map((m) => {
       const is_credit_note = m.move_type === "out_refund";
       const due = m.invoice_date_due || null;
-      const ass = bucketList[bi].mixed ? round(canoneByMove.get(m.id) || 0, 2) : 0;
       return {
-        ...(ass ? { assistenza_amount: ass } : {}),
+        _id: m.id,
         date: m.invoice_date || null,
         due_date: due,
         state: m.state,
@@ -459,19 +499,25 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
 
   // Valori economici: per ordine di vendita (BY_ORDER) o, come prima, dai
   // campi pf_* dei progetti
-  const liveSo = soIds.map((id) => soProp.get(id)).filter((s) => s && s.state !== "cancel");
+  const ownSoIds = soIds.filter((so) => ownsSo(bi, so));
+  const liveSo = ownSoIds.map((id) => soProp.get(id)).filter((s) => s && s.state !== "cancel");
   const invoicedTotal = round(sum(posted, signed), 2);
   const draftTotal = round(sum(invoices.filter((i) => i.state === "draft"), signed), 2);
   const consuntivi = BY_ORDER
-    ? soIds
+    ? ownSoIds
         .flatMap((id) => (consuntiviBySo.get(id) || []).map((c) => ({ ...c, order: soProp.get(id)?.name || saleOrders.get(id)?.name || null })))
         .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
     : [];
   const consuntiviTotal = round(sum(consuntivi, (c) => c.amount), 2);
-  // Canoni di assistenza nelle fatture (solo gruppi misti): fuori dai ricavi
-  const assSigned = (i) => (i.assistenza_amount || 0) * (i.is_credit_note ? -1 : 1);
+  // Ricavi della scheda = quote delle fatture che le spettano; canoni esclusi
+  const sgn = (i) => (i.is_credit_note ? -1 : 1);
+  const shareSigned = (i) => (shareOf.get(i._id) || 0) * sgn(i);
+  const assSigned = (i) => (canoneOut.get(i._id) || 0) * sgn(i);
+  const drafts = invoices.filter((i) => i.state === "draft");
+  const shareRev = round(sum(posted, shareSigned), 2);
+  const shareDraft = round(sum(drafts, shareSigned), 2);
   const assRev = round(sum(posted, assSigned), 2);
-  const assDraft = round(sum(invoices.filter((i) => i.state === "draft"), assSigned), 2);
+  const assDraft = round(sum(drafts, assSigned), 2);
   const projMembers = members.filter((m) => !assProj.has(m.id));
   const eco = BY_ORDER
     ? {
@@ -482,10 +528,10 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
         prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate) || (sum(projMembers, (m) => m.allocated_hours) >= 8 ? sum(projMembers, (m) => m.allocated_hours) / 8 : 0)),
         prop_price: round(sum(liveSo, (s) => s.x_studio_prezzo_indicato_in_proposta), 2),
         act_days: round(sum(Object.values(monthlyDays), (d) => d)),
-        act_rev: round(invoicedTotal - assRev, 2),
-        draft_rev: round(draftTotal - assDraft, 2),
+        act_rev: shareRev,
+        draft_rev: shareDraft,
         // Forecast = fatture confermate + bozze + previsioni a consuntivo
-        fc_rev: round(invoicedTotal + draftTotal + consuntiviTotal - assRev - assDraft, 2),
+        fc_rev: round(shareRev + shareDraft + consuntiviTotal, 2),
         baseline_excluded: [],
         // ordini senza "Prezzo indicato in proposta" (baseline a zero per quell'ordine)
         baseline_missing: liveSo.filter((s) => !s.x_studio_prezzo_indicato_in_proposta).map((s) => s.name),
@@ -533,7 +579,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       fc_consuntivi: consuntiviTotal,
       fc_consuntivi_lines: consuntivi,
       sale_orders,
-      invoices,
+      invoices: invoices.map(({ _id, ...i }) => i),
       invoiced_total: invoicedTotal,
       draft_total: draftTotal,
       paid_total: round(paidInv - Math.max(0, creditNotes - reversedInv), 2),
@@ -548,7 +594,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       overdue_total: round(sum(overdue, (i) => i.amount), 2),
       overdue_count: overdue.length,
       monthlyDays,
-      assistenza_excluded: bucketList[bi].mixed
+      assistenza_excluded: bucketList[bi].mixed || assRev || assDraft
         ? { projects: members.filter((m) => assProj.has(m.id)).map((m) => m.name), days: round(assDays[bi]), revenue: assRev, draft: assDraft, monthly: assMonthly[bi], by_resource: assByRes[bi] }
         : null,
       omaggio_days: notaDays("Omaggio"),

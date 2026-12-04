@@ -1,0 +1,664 @@
+"use client";
+
+import { useMemo, useState, type ReactNode } from "react";
+import type { Group } from "../lib/types";
+import {
+  buildMonthlyCalendarForGroup,
+  clientNameOf,
+  daysBarInfo,
+  fmtDate,
+  fmtDays,
+  fmtEUR,
+  fmtMonth,
+  getAlerts,
+  getDataChecks,
+  LOW_REVENUE_THRESHOLD,
+  odooProjectUrl,
+  overdueMilestones,
+  UPDATE_STATUS,
+} from "../lib/logic";
+import { GroupDetail } from "../../report-progetti/components/GroupRow";
+import MonthCell from "../components/MonthCell";
+
+export interface PortfolioRow {
+  group: Group;
+  plName: string;
+  monthlyDays: Record<string, number>;
+}
+
+// I progetti di assistenza sono quelli con Debora come Project Leader.
+const isAssistenzaPl = (pl: string) => /^debora\b/i.test(pl.trim());
+// Progetti con tag "Progetti Interni": esclusi da questa pagina.
+const isInternal = (g: Group) => (g.tags || []).some((t) => t.trim().toLowerCase() === "progetti interni");
+
+function addMonths(a: Record<string, number> = {}, b: Record<string, number> = {}) {
+  const out = { ...a };
+  for (const [m, d] of Object.entries(b)) out[m] = (out[m] || 0) + d;
+  return out;
+}
+
+type Light = "green" | "amber" | "red" | "gray";
+const LIGHT_DOT: Record<Light, string> = {
+  green: "bg-emerald-500",
+  amber: "bg-amber-400",
+  red: "bg-rose-600",
+  gray: "bg-gray-300",
+};
+
+interface Metrics {
+  fcDays: number;
+  fcAvg: number | null;
+  overdue: number;
+  alertCount: number;
+  milestoneLight: Light;
+  daysLight: Light;
+  valueLight: Light;
+  valueText: string;
+  valueTitle: string;
+  rateLight: Light;
+}
+
+const DAY_MS = 86_400_000;
+const daysBetween = (fromISO: string, toISO: string) =>
+  Math.round((Date.parse(toISO + "T00:00:00Z") - Date.parse(fromISO + "T00:00:00Z")) / DAY_MS);
+
+// Semaforo "Valore": stato delle fatture emesse (non le bozze, non le note di
+// credito). Rosso: una fattura non pagata scaduta da più di 5 giorni.
+// Arancione: una fattura non pagata scaduta da 5 giorni o meno, oppure in
+// scadenza nei prossimi 10 giorni. Verde: tutte pagate / in pagamento o con
+// scadenza più lontana. Grigio: nessuna fattura emessa.
+function invoiceLight(g: Group, todayISO: string): { light: Light; text: string; title: string } {
+  const posted = (g.invoices || []).filter((i) => i.state === "posted" && !i.is_credit_note && i.amount > 0);
+  if (!posted.length) return { light: "gray", text: "—", title: "Nessuna fattura emessa" };
+  const open = posted.filter((i) => i.payment_state === "not_paid" || i.payment_state === "partial");
+  let red = 0;
+  let amber = 0;
+  for (const i of open) {
+    if (!i.due_date) continue;
+    const late = daysBetween(i.due_date, todayISO); // >0 = giorni di ritardo
+    if (late > 5) red += i.amount;
+    else if (late >= -10) amber += i.amount;
+  }
+  if (red) return { light: "red", text: fmtEUR(red), title: `Fatture scadute da più di 5 giorni: ${fmtEUR(red)}` };
+  if (amber) return { light: "amber", text: fmtEUR(amber), title: `Fatture scadute da max 5 giorni o in scadenza entro 10 giorni: ${fmtEUR(amber)}` };
+  return { light: "green", text: open.length ? "in regola" : "pagate", title: open.length ? "Fatture non ancora in scadenza" : "Tutte le fatture pagate o in pagamento" };
+}
+
+function metricsOf(g: Group, todayISO: string): Metrics {
+  const fcDays = (g.act_days || 0) + (g.plan_days || 0);
+  const fcAvg = fcDays ? g.fc_rev / fcDays : null;
+  const overdue = overdueMilestones(g, todayISO).length;
+  const bar = daysBarInfo(g);
+  const hasMilestones = (g.milestones || []).some((x) => !!x.deadline);
+  const inv = invoiceLight(g, todayISO);
+  return {
+    fcDays,
+    fcAvg,
+    overdue,
+    alertCount: getAlerts(g).length + (overdue > 0 ? 1 : 0),
+    milestoneLight: overdue > 0 ? "red" : hasMilestones ? "green" : "gray",
+    daysLight: bar.className === "good" ? "green" : bar.className === "warning" ? "amber" : bar.className === "critical" ? "red" : "gray",
+    valueLight: inv.light,
+    valueText: inv.text,
+    valueTitle: inv.title,
+    rateLight: fcAvg == null ? "gray" : fcAvg < LOW_REVENUE_THRESHOLD ? "red" : "green",
+  };
+}
+
+export default function NewPortfolioClient({
+  rows,
+  canPickAnyPl,
+  initialPl,
+  todayISO,
+  analysisNoteByGroupId,
+}: {
+  rows: PortfolioRow[];
+  canPickAnyPl: boolean;
+  initialPl: string;
+  todayISO: string;
+  analysisNoteByGroupId: Record<number, string>;
+}) {
+  const [pl, setPl] = useState(initialPl);
+  const [client, setClient] = useState("");
+  const [showActive, setShowActive] = useState(true);
+  const [showCompleted, setShowCompleted] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [withAssistenza, setWithAssistenza] = useState(false);
+  const [open, setOpen] = useState<Set<number>>(new Set());
+
+  const base = useMemo(() => rows.filter((r) => !isInternal(r.group)), [rows]);
+
+  const plOptions = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of base) if (r.group.active && r.group.stage !== "Completato") m.set(r.plName, (m.get(r.plName) || 0) + 1);
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "it"));
+  }, [base]);
+
+  const stageOk = (g: Group) =>
+    g.active ? (g.stage === "Completato" ? showCompleted : showActive) : showArchived;
+
+  // Perimetro PL (+ assistenza) e fase: da qui si ricavano i clienti
+  const scoped = useMemo(
+    () =>
+      base.filter((r) => {
+        if (pl) {
+          if (r.plName !== pl) return false;
+        } else if (!withAssistenza && isAssistenzaPl(r.plName)) return false;
+        return stageOk(r.group);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [base, pl, withAssistenza, showActive, showCompleted, showArchived]
+  );
+
+  const clientOptions = useMemo(
+    () => [...new Set(scoped.map((r) => clientNameOf(r.group.partner) || "—"))].sort((a, b) => a.localeCompare(b, "it")),
+    [scoped]
+  );
+  const activeClient = client && clientOptions.includes(client) ? client : "";
+
+  // Con "Con ore assistenza" si rimettono nelle schede ore e canoni dei
+  // progetti di assistenza agganciati; i canoni no se lo stesso ordine è già
+  // contato in una scheda di assistenza mostrata (evita il doppio conteggio).
+  const visible = useMemo(() => {
+    const list = scoped.filter((r) => !activeClient || (clientNameOf(r.group.partner) || "—") === activeClient);
+    if (!withAssistenza) return list;
+    const assOrders = new Set(list.filter((r) => isAssistenzaPl(r.plName)).flatMap((r) => r.group.sale_orders.map((s) => s.name)));
+    return list.map((r) => {
+      const x = r.group.assistenza_excluded;
+      if (!x || x.included) return r;
+      const g = r.group;
+      const revCounted = g.sale_orders.some((s) => assOrders.has(s.name)) && !isAssistenzaPl(r.plName);
+      const rev = revCounted ? 0 : x.revenue;
+      const draft = revCounted ? 0 : x.draft;
+      const spent = { ...(g.spent_by_resource || {}) };
+      for (const [name, byMonth] of Object.entries(x.by_resource || {})) spent[name] = addMonths(spent[name], byMonth);
+      return {
+        ...r,
+        monthlyDays: addMonths(r.monthlyDays, x.monthly),
+        group: {
+          ...g,
+          act_days: g.act_days + x.days,
+          act_rev: g.act_rev + rev,
+          draft_rev: (g.draft_rev || 0) + draft,
+          fc_rev: g.fc_rev + rev + draft,
+          spent_by_resource: spent,
+          assistenza_excluded: { ...x, included: true },
+        },
+      };
+    });
+  }, [scoped, activeClient, withAssistenza]);
+
+  const enriched = useMemo(
+    () =>
+      visible
+        .map((r) => ({ ...r, m: metricsOf(r.group, todayISO) }))
+        .sort((a, b) => b.m.alertCount - a.m.alertCount || (b.group.fc_rev || 0) - (a.group.fc_rev || 0)),
+    [visible, todayISO]
+  );
+
+  const totals = useMemo(() => {
+    const s = (f: (g: Group) => number) => visible.reduce((a, r) => a + (f(r.group) || 0), 0);
+    const propDays = s((g) => g.prop_days);
+    const propPrice = s((g) => g.prop_price);
+    const actDays = s((g) => g.act_days);
+    const actRev = s((g) => g.act_rev);
+    const fcRev = s((g) => g.fc_rev);
+    const fcDays = s((g) => g.act_days + g.plan_days);
+    return {
+      propDays,
+      propPrice,
+      actDays,
+      actRev,
+      fcRev,
+      fcDays,
+      omaggio: s((g) => g.omaggio_days),
+      sospese: s((g) => g.sospese_days),
+      alertProjects: enriched.filter((r) => r.m.alertCount > 0).length,
+    };
+  }, [visible, enriched]);
+
+  const counts = useMemo(() => {
+    const inPl = base.filter((r) => (pl ? r.plName === pl : withAssistenza || !isAssistenzaPl(r.plName)));
+    return {
+      active: inPl.filter((r) => r.group.active && r.group.stage !== "Completato").length,
+      completed: inPl.filter((r) => r.group.active && r.group.stage === "Completato").length,
+      archived: inPl.filter((r) => !r.group.active).length,
+      assistenza: base.filter((r) => isAssistenzaPl(r.plName) && stageOk(r.group)).length,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, pl, withAssistenza, showActive, showCompleted, showArchived]);
+
+  const toggleOpen = (id: number, forceOpen = false) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(id) && !forceOpen) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const jumpTo = (id: number) => {
+    toggleOpen(id, true);
+    requestAnimationFrame(() => document.getElementById(`prj-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+
+  const avg = (rev: number, days: number) => (days ? rev / days : null);
+  const fcAvg = avg(totals.fcRev, totals.fcDays);
+  const daysRatio = totals.propDays ? totals.actDays / totals.propDays : null;
+
+  return (
+    <div className="min-w-0 rounded-2xl bg-[#faf6fc] p-3 text-[#1d1430] sm:p-4">
+      {/* Intestazione */}
+      <header className="rounded-2xl bg-gradient-to-r from-violet-800 via-fuchsia-700 to-pink-500 px-5 py-5 text-white shadow-lg shadow-fuchsia-200">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-pink-100">Digiduu · prova nuova grafica</div>
+            <h1 className="mt-1 text-2xl font-bold">Portfolio Progetti</h1>
+            <p className="mt-1 max-w-2xl text-sm text-pink-50/90">
+              Progetti padre per Project Leader e cliente. Esclusi i progetti con tag &quot;Progetti Interni&quot;.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {canPickAnyPl ? (
+              <HeaderSelect label="Project Leader" value={pl} onChange={(v) => setPl(v)}>
+                <option value="">Tutti i Project Leader</option>
+                {plOptions.map(([name, n]) => (
+                  <option key={name} value={name}>
+                    {name} ({n}){isAssistenzaPl(name) ? " · assistenza" : ""}
+                  </option>
+                ))}
+              </HeaderSelect>
+            ) : (
+              <span className="rounded-xl bg-white/15 px-3 py-2 text-sm font-semibold">{pl || "Il mio portfolio"}</span>
+            )}
+            <HeaderSelect label="Cliente" value={activeClient} onChange={setClient}>
+              <option value="">Tutti i clienti ({clientOptions.length})</option>
+              {clientOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </HeaderSelect>
+          </div>
+        </div>
+      </header>
+
+      {/* Filtri */}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Chip on={showActive} onClick={() => setShowActive((v) => !v)}>
+          Attivi · da fare e in corso ({counts.active})
+        </Chip>
+        <Chip on={showCompleted} onClick={() => setShowCompleted((v) => !v)}>
+          Completati ({counts.completed})
+        </Chip>
+        <Chip on={showArchived} onClick={() => setShowArchived((v) => !v)}>
+          Archiviati ({counts.archived})
+        </Chip>
+        <span className="mx-1 h-5 w-px bg-violet-200" aria-hidden />
+        <Chip on={withAssistenza} onClick={() => setWithAssistenza((v) => !v)} pink>
+          CON ORE ASSISTENZA
+        </Chip>
+        <span className="text-xs text-[#80779a]">
+          {withAssistenza
+            ? `inclusi i progetti di Debora (${counts.assistenza}) e le ore/canoni di assistenza nelle schede`
+            : "senza i progetti di Debora e senza ore/canoni di assistenza nelle schede"}
+        </span>
+      </div>
+
+      {/* KPI + elenco compatto */}
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:col-span-7">
+          <KpiCard label="Giornate spese / ordinate">
+            <div className="text-2xl font-bold tabular-nums">
+              {fmtDays(totals.actDays)} <span className="text-[#80779a]">/ {totals.propDays ? fmtDays(totals.propDays) : "—"} gg</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-violet-100">
+              <div
+                className={`h-full rounded-full ${daysRatio != null && daysRatio > 1 ? "bg-rose-600" : "bg-gradient-to-r from-violet-600 to-pink-500"}`}
+                style={{ width: `${Math.min((daysRatio ?? 0) * 100, 100)}%` }}
+              />
+            </div>
+            <div className={`mt-1 text-xs ${daysRatio != null && daysRatio > 1 ? "font-bold text-rose-700" : "text-[#80779a]"}`}>
+              {daysRatio != null ? `${Math.round(daysRatio * 100)}% delle giornate ordinate` : "giornate ordinate non indicate"}
+            </div>
+          </KpiCard>
+          <KpiCard label="Ricavi baseline">
+            <Money value={totals.propPrice} />
+            <AvgLine value={avg(totals.propPrice, totals.propDays)} />
+          </KpiCard>
+          <KpiCard label="Ricavi actual">
+            <Money value={totals.actRev} />
+            <AvgLine value={avg(totals.actRev, totals.actDays)} />
+          </KpiCard>
+          <KpiCard label="Ricavi forecast" highlight>
+            <Money value={totals.fcRev} />
+            <div className="mt-2 flex items-baseline gap-2">
+              <span
+                className={`text-3xl font-bold tabular-nums ${fcAvg == null ? "text-[#80779a]" : fcAvg < LOW_REVENUE_THRESHOLD ? "text-rose-600" : "text-emerald-600"}`}
+              >
+                {fcAvg == null ? "—" : `${Math.round(fcAvg).toLocaleString("it-IT")} €/gg`}
+              </span>
+            </div>
+            <div className="text-xs text-[#80779a]">ricavo medio a finire · soglia {LOW_REVENUE_THRESHOLD} €/gg</div>
+          </KpiCard>
+          <KpiCard label="Progetti con alert">
+            <div className={`text-3xl font-bold tabular-nums ${totals.alertProjects ? "text-rose-600" : "text-emerald-600"}`}>
+              {totals.alertProjects}
+              <span className="ml-1 text-base font-semibold text-[#80779a]">su {visible.length}</span>
+            </div>
+            <div className="text-xs text-[#80779a]">giornate sforate · milestone scadute · SAL/certificato assenti</div>
+          </KpiCard>
+          <KpiCard label="Omaggio – sospese">
+            <div className="text-2xl font-bold tabular-nums">
+              {fmtDays(totals.omaggio)} <span className="text-[#80779a]">–</span> {fmtDays(totals.sospese)} <span className="text-base text-[#80779a]">gg</span>
+            </div>
+            <div className="text-xs text-[#80779a]">
+              {fmtDays(totals.omaggio * 8)} ore omaggio – {fmtDays(totals.sospese * 8)} ore sospese
+            </div>
+          </KpiCard>
+        </div>
+
+        <div className="overflow-hidden rounded-2xl border border-violet-100 bg-white shadow-sm xl:col-span-5">
+          <div className="flex items-center justify-between bg-gradient-to-r from-violet-50 to-pink-50 px-4 py-2.5">
+            <span className="text-sm font-bold">Progetti</span>
+            <span className="text-xs text-[#80779a]">{enriched.length} · clic per aprire la scheda</span>
+          </div>
+          <div className="max-h-[430px] overflow-auto">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 z-10 bg-white text-[10.5px] uppercase tracking-wide text-[#80779a]">
+                <tr className="border-b border-violet-100">
+                  <th className="px-3 py-2 text-left font-semibold">Progetto</th>
+                  <th className="px-2 py-2 text-center font-semibold">Milestone</th>
+                  <th className="px-2 py-2 text-center font-semibold">Valore</th>
+                  <th className="px-2 py-2 text-center font-semibold">Ricavo medio</th>
+                </tr>
+              </thead>
+              <tbody>
+                {enriched.map(({ group: g, m }) => (
+                  <tr key={g.id} onClick={() => jumpTo(g.id)} className="cursor-pointer border-b border-violet-50 hover:bg-pink-50/60">
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5 font-semibold leading-tight">
+                        <span className="line-clamp-1">{g.name}</span>
+                        {m.alertCount > 0 && (
+                          <span className="shrink-0 rounded-full bg-rose-100 px-1.5 text-[10px] font-bold text-rose-700" title="Alert">
+                            ⚠ {m.alertCount}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#80779a]">{clientNameOf(g.partner) || "—"}</div>
+                    </td>
+                    <td className="px-2 py-2 text-center">
+                      <Dot light={m.milestoneLight} title={m.overdue ? `${m.overdue} milestone scadute` : m.milestoneLight === "gray" ? "Nessuna milestone con data" : "Nessuna milestone scaduta"} />
+                    </td>
+                    <td className="px-2 py-2 text-center">
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs tabular-nums" title={m.valueTitle}>
+                        <Dot light={m.valueLight} />
+                        {m.valueText}
+                      </span>
+                    </td>
+                    <td className="px-2 py-2 text-center">
+                      <span className="inline-flex items-center gap-1.5 text-xs tabular-nums" title="Ricavo medio a finire (forecast)">
+                        <Dot light={m.rateLight} />
+                        {m.fcAvg != null ? `${Math.round(m.fcAvg).toLocaleString("it-IT")} €` : "—"}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+                {!enriched.length && (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-8 text-center text-sm text-[#80779a]">
+                      Nessun progetto con questi filtri.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-violet-50 px-4 py-2 text-[10.5px] text-[#80779a]">
+            <span className="inline-flex items-center gap-1"><Dot light="green" /> ok / fatture pagate</span>
+            <span className="inline-flex items-center gap-1"><Dot light="amber" /> fattura scaduta ≤ 5 gg o in scadenza entro 10 gg</span>
+            <span className="inline-flex items-center gap-1"><Dot light="red" /> milestone scaduta · fattura scaduta &gt; 5 gg · &lt; 700 €/gg</span>
+            <span className="inline-flex items-center gap-1"><Dot light="gray" /> dato assente</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Schede progetto */}
+      <div className="mt-6 space-y-3">
+        {enriched.map(({ group: g, plName, monthlyDays, m }) => (
+          <ProjectCard
+            key={g.id}
+            g={g}
+            plName={plName}
+            monthlyDays={monthlyDays}
+            m={m}
+            todayISO={todayISO}
+            note={analysisNoteByGroupId[g.id]}
+            open={open.has(g.id)}
+            onToggle={() => toggleOpen(g.id)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ProjectCard({
+  g,
+  plName,
+  monthlyDays,
+  m,
+  todayISO,
+  note,
+  open,
+  onToggle,
+}: {
+  g: Group;
+  plName: string;
+  monthlyDays: Record<string, number>;
+  m: Metrics;
+  todayISO: string;
+  note?: string;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const [showMonths, setShowMonths] = useState(false);
+  const status = g.update_status ? UPDATE_STATUS[g.update_status] : null;
+  return (
+    <section id={`prj-${g.id}`} className={`scroll-mt-4 overflow-hidden rounded-2xl border bg-white shadow-sm ${open ? "border-fuchsia-300 shadow-fuchsia-100" : "border-violet-100"}`}>
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full flex-wrap items-center gap-3 px-4 py-3 text-left hover:bg-pink-50/40">
+        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold ${open ? "bg-fuchsia-600 text-white" : "bg-violet-100 text-violet-700"}`}>
+          {open ? "−" : "+"}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5 font-bold">
+            {status && <span className={`inline-block h-2.5 w-2.5 rounded-full ${status.dot}`} title={`Stato Odoo: ${status.label}`} />}
+            {g.name}
+            {m.alertCount > 0 && <span className="rounded-full bg-rose-100 px-2 text-[11px] font-bold text-rose-700">⚠ {m.alertCount}</span>}
+          </div>
+          <div className="text-xs text-[#80779a]">
+            {clientNameOf(g.partner) || "—"} · PL {plName} · {g.stage}
+            {!g.active ? " · archiviato" : ""}
+          </div>
+        </div>
+        <MiniStat label="gg spese/ord." value={`${fmtDays(g.act_days)} / ${g.prop_days ? fmtDays(g.prop_days) : "—"}`} light={m.daysLight} />
+        <MiniStat label="ricavo medio a finire" value={m.fcAvg != null ? `${Math.round(m.fcAvg).toLocaleString("it-IT")} €/gg` : "—"} light={m.rateLight} />
+      </button>
+
+      {open && (
+        <div className="space-y-4 border-t border-violet-100 bg-[#fdfbfe] px-4 py-4">
+          <AlertsBox g={g} todayISO={todayISO} note={note} />
+          <GroupDetail
+            group={g}
+            highlightKpis
+            planningFromMonthStart
+            spentByMonth={monthlyDays}
+            currentMonth={todayISO.slice(0, 7)}
+            milestonesFirst
+            todayISO={todayISO}
+            numberedSections
+            hideNotes
+            afterCashflow={
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowMonths((v) => !v)}
+                  className={`rounded-full px-4 py-2 text-xs font-bold shadow-sm ${showMonths ? "bg-fuchsia-600 text-white" : "bg-gradient-to-r from-violet-600 to-pink-500 text-white hover:opacity-90"}`}
+                >
+                  {showMonths ? "▾ Chiudi andamento mensile" : "▸ Esplodi andamento mensile: ricavo medio / gg spese / cumulato"}
+                </button>
+                {showMonths && <MonthsStrip g={g} monthlyDays={monthlyDays} todayISO={todayISO} />}
+              </div>
+            }
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Andamento mese per mese del progetto (stesse celle della pagina attuale).
+function MonthsStrip({ g, monthlyDays, todayISO }: { g: Group; monthlyDays: Record<string, number>; todayISO: string }) {
+  const cal = buildMonthlyCalendarForGroup(g, monthlyDays, todayISO);
+  return (
+    <div className="mt-3 overflow-x-auto rounded-xl border border-violet-100 bg-white p-2">
+      <div className="flex min-w-max">
+        {cal.columns.map((c) => (
+          <div key={c.month} className="flex flex-col">
+            <div className={`px-1.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wide ${c.isCurrent ? "text-fuchsia-700" : "text-[#80779a]"}`}>
+              {c.isFutureBucket ? `da ${fmtMonth(c.month)}` : fmtMonth(c.month)}
+              {c.isCurrent ? " · in corso" : ""}
+            </div>
+            <MonthCell column={c} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Tutti gli alert e le note del progetto raggruppati in un unico riquadro.
+function AlertsBox({ g, todayISO, note }: { g: Group; todayISO: string; note?: string }) {
+  const items: { tone: "red" | "amber" | "blue" | "violet" | "orange"; text: ReactNode }[] = [];
+  const overdue = overdueMilestones(g, todayISO);
+  if (overdue.length)
+    items.push({ tone: "red", text: <><b>Milestone scadute:</b> {overdue.map((x) => `${x.name} (${fmtDate(x.deadline)})`).join(" · ")}</> });
+  for (const a of getAlerts(g)) items.push({ tone: a.key === "sforamento" ? "red" : "amber", text: <><b>{a.label}:</b> {a.detail}</> });
+  if (g.act_rev === 0 && g.act_days > 0) items.push({ tone: "amber", text: "Giornate registrate ma nessun ricavo actual ancora confermato" });
+  for (const c of getDataChecks(g, todayISO).filter((c) => c.key !== "milestone-scadute")) items.push({ tone: "blue", text: c.label });
+  if (note) items.push({ tone: "orange", text: <><b>Nota di analisi:</b> {note}</> });
+  const x = g.assistenza_excluded;
+  if (x)
+    items.push({
+      tone: "violet",
+      text: (
+        <>
+          <b>Assistenza {x.included ? "inclusa" : "esclusa"}:</b> {fmtDays(x.days)} gg
+          {x.revenue || x.draft ? ` · canoni ${fmtEUR(x.revenue)} fatturati${x.draft ? ` + ${fmtEUR(x.draft)} in bozza` : ""}` : ""} —{" "}
+          {x.projects.length ? x.projects.join(", ") : "canone nell’ordine del progetto"}
+        </>
+      ),
+    });
+  if (g.fc_consuntivi)
+    items.push({ tone: "amber", text: <><b>Forecast con previsioni da consuntivi:</b> {fmtEUR(g.fc_consuntivi)}</> });
+  if (g.baseline_excluded.length)
+    items.push({ tone: "blue", text: `Baseline contata una sola volta: ${g.baseline_excluded.join(", ")} condivide l'ordine con un altro conto del gruppo` });
+  if (g.omaggio_days || g.sospese_days)
+    items.push({ tone: "violet", text: `Omaggio – sospese: ${fmtDays(g.omaggio_days)} – ${fmtDays(g.sospese_days)} gg` });
+
+  if (!items.length)
+    return <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-700">✓ Nessun alert su questo progetto</div>;
+
+  const toneCls = {
+    red: "bg-rose-500",
+    amber: "bg-amber-400",
+    blue: "bg-sky-400",
+    violet: "bg-violet-500",
+    orange: "bg-orange-400",
+  };
+  return (
+    <div className="rounded-xl border border-rose-100 bg-white p-3 shadow-sm">
+      <div className="mb-2 flex items-center gap-2 text-sm font-bold">
+        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-rose-700">⚠ Alert e note ({items.length})</span>
+        <a href={odooProjectUrl(g.id)} target="_blank" rel="noopener noreferrer" className="ml-auto text-xs font-semibold text-violet-700 hover:underline">
+          Apri in Odoo ↗
+        </a>
+      </div>
+      <ul className="space-y-1.5 text-[13px]">
+        {items.map((it, i) => (
+          <li key={i} className="flex gap-2">
+            <span className={`mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full ${toneCls[it.tone]}`} />
+            <span>{it.text}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function HeaderSelect({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode }) {
+  return (
+    <label className="flex flex-col gap-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-pink-100">
+      {label}
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="max-w-[260px] rounded-xl border-0 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-violet-900 shadow-sm"
+      >
+        {children}
+      </select>
+    </label>
+  );
+}
+
+function Chip({ on, onClick, children, pink = false }: { on: boolean; onClick: () => void; children: ReactNode; pink?: boolean }) {
+  const onCls = pink ? "bg-pink-600 text-white shadow-pink-200" : "bg-violet-700 text-white shadow-violet-200";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={on}
+      className={`rounded-full px-3.5 py-1.5 text-xs font-bold shadow-sm ${on ? onCls : "border border-violet-200 bg-white text-violet-800 hover:border-pink-400 hover:text-pink-700"}`}
+    >
+      {on ? "✓ " : "+ "}
+      {children}
+    </button>
+  );
+}
+
+function KpiCard({ label, children, highlight = false }: { label: string; children: ReactNode; highlight?: boolean }) {
+  return (
+    <div
+      className={`rounded-2xl border bg-white p-4 shadow-sm ${highlight ? "border-pink-300 ring-2 ring-pink-100" : "border-violet-100"}`}
+    >
+      <div className={`mb-1 text-[11px] font-bold uppercase tracking-wide ${highlight ? "text-pink-600" : "text-violet-700"}`}>{label}</div>
+      {children}
+    </div>
+  );
+}
+
+function Money({ value }: { value: number }) {
+  return <div className="text-2xl font-bold tabular-nums">{fmtEUR(value)}</div>;
+}
+
+function AvgLine({ value }: { value: number | null }) {
+  return (
+    <div className="mt-1 text-sm text-[#534a66]">
+      <b className="tabular-nums">{value == null ? "—" : `${Math.round(value).toLocaleString("it-IT")} €/gg`}</b> medio
+    </div>
+  );
+}
+
+function Dot({ light, title }: { light: Light; title?: string }) {
+  return <span className={`inline-block h-3 w-3 rounded-full ${LIGHT_DOT[light]}`} title={title} aria-label={title} />;
+}
+
+function MiniStat({ label, value, light }: { label: string; value: string; light: Light }) {
+  return (
+    <div className="rounded-xl bg-violet-50/70 px-3 py-1.5 text-right">
+      <div className="flex items-center justify-end gap-1.5 text-sm font-bold tabular-nums">
+        <Dot light={light} />
+        {value}
+      </div>
+      <div className="text-[10px] text-[#80779a]">{label}</div>
+    </div>
+  );
+}

@@ -189,6 +189,8 @@ export function GroupDetail({
   todayISO,
   numberedSections = false,
   cashflowReplacement,
+  hideNotes = false,
+  afterCashflow,
 }: {
   group: Group;
   highlightKpis?: boolean;
@@ -203,6 +205,11 @@ export function GroupDetail({
   // Portfolio: al posto delle quattro schede economiche (es. "vedi sopra"
   // quando coincidono con il recap del cliente, che ha un solo progetto).
   cashflowReplacement?: ReactNode;
+  // Nuovo portfolio: le note/alert sono raggruppati dalla pagina in un unico
+  // riquadro in alto, qui non vanno ripetuti.
+  hideNotes?: boolean;
+  // Nuovo portfolio: contenuto subito sotto le schede economiche.
+  afterCashflow?: ReactNode;
 }) {
   const sforamento = getAlerts(g).find((a) => a.key === "sforamento");
   const zeroRevFlag = g.act_rev === 0 && g.act_days > 0;
@@ -223,6 +230,9 @@ export function GroupDetail({
         />
       )}
 
+      {afterCashflow}
+
+      {!hideNotes && (<>
       {!!g.fc_consuntivi && (
         <div className="rounded-md border-l-4 border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
           <b>
@@ -242,7 +252,7 @@ export function GroupDetail({
               {g.assistenza_excluded.draft ? ` + ${fmtEUR(g.assistenza_excluded.draft)} in bozza` : ""}
             </>
           ) : null}{" "}
-          — {g.assistenza_excluded.projects.join(", ")}.{" "}
+          — {g.assistenza_excluded.projects.length ? g.assistenza_excluded.projects.join(", ") : "canone di assistenza nell’ordine del progetto"}.{" "}
           {g.assistenza_excluded.included
             ? "Incluse con il pulsante “Includi ore di assistenza”."
             : "Si seguono nel Report Assistenza; le fatture qui sotto restano tutte elencate."}
@@ -282,6 +292,7 @@ export function GroupDetail({
           )}
         </div>
       )}
+      </>)}
 
       <div className="flex flex-wrap gap-x-6 gap-y-1.5 border-t border-dashed border-gray-300 pt-3 text-xs text-gray-500">
         <span>
