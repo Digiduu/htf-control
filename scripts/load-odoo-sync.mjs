@@ -167,6 +167,8 @@ async function loadPortfolio(date) {
         fc_consuntivi_lines: g.fc_consuntivi_lines ?? null,
         // Mesi passati (migration 20261201100000_ppd_planning_past.sql)
         planning_past: g.planning_past ?? null,
+        // Assistenza esclusa (migration 20261204100000_ppd_assistenza_excluded.sql)
+        assistenza_excluded: g.assistenza_excluded ?? null,
       })),
       { onConflict: "id" }
     ),

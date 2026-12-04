@@ -231,6 +231,20 @@ export function GroupDetail({
           — {(g.fc_consuntivi_lines || []).map((c) => `${fmtDate(c.date)} ${fmtEUR(c.amount)}${c.order ? ` (${c.order}${c.name ? `, ${c.name}` : ""})` : ""}`).join(" · ")}
         </div>
       )}
+      {g.assistenza_excluded && (
+        <div className="rounded-md border-l-4 border-violet-300 bg-violet-50 px-3.5 py-2.5 text-xs text-violet-900">
+          <b>Assistenza esclusa dai totali del progetto:</b> {fmtDays(g.assistenza_excluded.days)} gg spese
+          {g.assistenza_excluded.revenue || g.assistenza_excluded.draft ? (
+            <>
+              {" "}
+              · canoni {fmtEUR(g.assistenza_excluded.revenue)} fatturati
+              {g.assistenza_excluded.draft ? ` + ${fmtEUR(g.assistenza_excluded.draft)} in bozza` : ""}
+            </>
+          ) : null}{" "}
+          — {g.assistenza_excluded.projects.join(", ")}. Si seguono nel Report Assistenza; le fatture qui sotto restano tutte
+          elencate.
+        </div>
+      )}
       {sforamento && (
         <div className="rounded-md bg-red-50 px-3 py-2 text-xs font-medium text-red-700">⚠ {sforamento.detail}</div>
       )}
@@ -534,6 +548,12 @@ function PlanningTable({
     return { ...r, first };
   });
   const months = [...new Set([...pastMonths, ...(plan?.months || []), ...(showSpent && spentNow > 0 ? [cur] : [])])].sort();
+  // Totale speso: somma delle giornate spese nei mesi mostrati (passati + corrente).
+  const spentMonths = months.filter((m) => m <= cur);
+  const rowSpentTotal = (r: { resource: string; first: boolean }) => (r.first ? spentMonths.reduce((a, m) => a + spentOf(r.resource, m), 0) : 0);
+  // Pianificato negli stessi mesi, per colorare il totale speso (verde entro, rosso oltre)
+  const rowPlannedSoFar = (r: { resource: string; first: boolean; days: Record<string, number> }) =>
+    spentMonths.reduce((a, m) => a + (m < cur ? (r.first ? pastPlanOf(r.resource, m) : 0) : r.days[m] || 0), 0);
   const plannedIn = (m: string) => (m < cur ? pastPlan.reduce((a, r) => a + (r.days[m] || 0), 0) : planned.reduce((a, r) => a + (r.days[m] || 0), 0));
   const title = fromMonthStart ? "Pianificazione dal mese corrente (Planning)" : "Pianificazione residua (Planning)";
   const unit = fromMonthStart ? "gg pianificate" : "gg residue";
@@ -560,6 +580,7 @@ function PlanningTable({
                   </th>
                 ))}
                 <th className="border-b border-gray-200 px-2 py-1.5 text-right">Totale pian.</th>
+                {showSpent && <th className="border-b border-gray-200 px-2 py-1.5 text-right">Totale speso</th>}
               </tr>
             </thead>
             <tbody>
@@ -596,6 +617,11 @@ function PlanningTable({
                   <td className="border-b border-gray-100 px-2 py-1.5 text-right font-mono font-semibold tabular-nums text-gray-900">
                     {r.total ? fmtDays(r.total) : "—"}
                   </td>
+                  {showSpent && (
+                    <td className="border-b border-gray-100 px-2 py-1.5 text-right font-mono font-semibold tabular-nums text-gray-900">
+                      {hasResSpent && (rowSpentTotal(r) || rowPlannedSoFar(r)) ? <SpentOnly planned={rowPlannedSoFar(r)} spent={rowSpentTotal(r)} /> : "—"}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -612,6 +638,9 @@ function PlanningTable({
                     </td>
                   ))}
                   <td className="border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums">{fmtDays(plan?.total_days || 0)}</td>
+                  <td className="border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums">
+                    <SpentOnly planned={spentMonths.reduce((a, m) => a + plannedIn(m), 0)} spent={spentMonths.reduce((a, m) => a + spentIn(m), 0)} />
+                  </td>
                 </tr>
               </tfoot>
             )}
@@ -624,6 +653,19 @@ function PlanningTable({
 
 // "pianificate / spese" di un mese in una cella: le spese in verde se entro
 // le pianificate, in rosso se le superano.
+// Solo le giornate spese, colorate come in PlanSpent rispetto al pianificato.
+function SpentOnly({ planned, spent }: { planned: number; spent: number }) {
+  const over = spent > planned;
+  return (
+    <b
+      className={`font-mono tabular-nums ${over ? "text-red-600" : "text-emerald-600"}`}
+      title={`${fmtDays(spent)} gg spese su ${fmtDays(planned)} gg pianificate negli stessi mesi${over ? " (oltre il pianificato)" : ""}`}
+    >
+      {spent ? fmtDays(spent) : "0"}
+    </b>
+  );
+}
+
 function PlanSpent({ planned, spent }: { planned: number; spent: number }) {
   const over = spent > planned;
   return (

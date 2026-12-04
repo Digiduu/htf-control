@@ -76,6 +76,9 @@ export interface Group {
   // Turni di Planning dei mesi passati (ultimi 12 mesi, dal 01/12/2026), per
   // confrontare pianificate e spese mese per mese. Non entrano nei totali.
   planning_past?: { months: string[]; by_resource: { resource: string; role: string; days: Record<string, number>; total: number }[] };
+  // Portfolio (dal 04/12/2026): progetti di Assistenza agganciati alla scheda
+  // le cui ore e i cui canoni fatturati NON entrano nei totali del progetto.
+  assistenza_excluded?: { projects: string[]; days: number; revenue: number; draft: number } | null;
   // Ordini di vendita del gruppo senza "Prezzo indicato in proposta".
   baseline_missing?: string[];
   // Previsioni di fattura a consuntivo (piano di fatturazione, stato

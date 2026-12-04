@@ -152,6 +152,29 @@ const bucketList = [...buckets.values()].map(({ padre, members }) => {
   return { padre, members, ids: members.map((m) => m.id), soIds: soIdsOf(members) };
 });
 
+// --- Assistenza agganciata (dal 04/12/2026) -------------------------------
+// Un progetto di Assistenza (nome con "Assistenza") nello stesso gruppo di
+// altri progetti (stesso Progetto Padre, es. "Penta - Assistenza" sotto
+// "Penta - Affiancamento alla crescita") resta nella scheda, ma le sue ore,
+// i suoi turni di Planning e le sue "Ore previste" non contano nel progetto,
+// e nemmeno le righe di fattura "Canone / Assistenza" degli ordini del gruppo
+// (invoice_lines.json, facoltativo: account.move.line [sale_line_ids.order_id
+// in <ordini dei gruppi misti>, price_subtotal != 0], campi id, move_id,
+// product_id, price_subtotal). Si seguono nel Report Assistenza.
+const isAssistenza = (p) => /assistenza/i.test(p.name || "");
+const assProj = new Set();
+for (const b of bucketList) {
+  b.mixed = b.members.some(isAssistenza) && b.members.some((m) => !isAssistenza(m));
+  if (b.mixed) for (const m of b.members) if (isAssistenza(m)) assProj.add(m.id);
+}
+const assDays = bucketList.map(() => 0);
+const CANONE = /canone|assistenza/i;
+const canoneByMove = new Map();
+for (const l of optional("invoice_lines.json")?.records || []) {
+  if (!CANONE.test(l.product_id?.[1] || "") || !l.move_id) continue;
+  canoneByMove.set(l.move_id[0], (canoneByMove.get(l.move_id[0]) || 0) + (l.price_subtotal || 0));
+}
+
 // --- Logica "per ordine di vendita" (attiva se ci sono i file facoltativi) ---
 // - Baseline: x_studio_prezzo_indicato_in_proposta ("Prezzo indicato in
 //   proposta") e x_studio_quantit_totale_giornate ("Quantità totale
@@ -227,6 +250,7 @@ const targetGroupBySo = (projectId, so) => {
 const slotsByGroup = bucketList.map(() => []);
 for (const s of slots) {
   const pid = s.project_id?.[0];
+  if (assProj.has(pid)) continue;
   const i = BY_ORDER ? targetGroupBySo(pid, s.sale_line_id ? lineOrder.get(s.sale_line_id[0]) : undefined) : projGroup.get(pid);
   if (i != null) slotsByGroup[i].push(s);
 }
@@ -261,6 +285,11 @@ let movedHours = 0;
 if (BY_ORDER) {
   for (const r of tsTaskMonth) {
     const pid = r.project_id?.[0];
+    if (assProj.has(pid)) {
+      const j = projGroup.get(pid);
+      if (j != null) assDays[j] += r["unit_amount:sum"] / 8;
+      continue;
+    }
     const i = targetGroup(pid, r.task_id?.[0]);
     if (i == null) continue;
     if (i !== projGroup.get(pid)) movedHours += r["unit_amount:sum"];
@@ -268,6 +297,7 @@ if (BY_ORDER) {
     orderMonthly[i][month] = (orderMonthly[i][month] || 0) + r["unit_amount:sum"] / 8;
   }
   for (const r of tsTaskEmployee) {
+    if (assProj.has(r.project_id?.[0])) continue;
     const i = targetGroup(r.project_id?.[0], r.task_id?.[0]);
     const month = r["date:month"][0].slice(0, 7);
     if (i == null || !r.employee_id) continue;
@@ -306,7 +336,9 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
     .map((m) => {
       const is_credit_note = m.move_type === "out_refund";
       const due = m.invoice_date_due || null;
+      const ass = bucketList[bi].mixed ? round(canoneByMove.get(m.id) || 0, 2) : 0;
       return {
+        ...(ass ? { assistenza_amount: ass } : {}),
         date: m.invoice_date || null,
         due_date: due,
         state: m.state,
@@ -420,19 +452,24 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
         .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
     : [];
   const consuntiviTotal = round(sum(consuntivi, (c) => c.amount), 2);
+  // Canoni di assistenza nelle fatture (solo gruppi misti): fuori dai ricavi
+  const assSigned = (i) => (i.assistenza_amount || 0) * (i.is_credit_note ? -1 : 1);
+  const assRev = round(sum(posted, assSigned), 2);
+  const assDraft = round(sum(invoices.filter((i) => i.state === "draft"), assSigned), 2);
+  const projMembers = members.filter((m) => !assProj.has(m.id));
   const eco = BY_ORDER
     ? {
         // Giornate ordinate: "Quantità totale giornate" degli ordini; se è vuota
         // su tutti gli ordini del gruppo, le "Ore previste" dei progetti
         // (allocated_hours) / 8 (dal 01/12/2026, es. IMA DD10353: 480 h = 60 gg);
         // sotto le 8 ore (es. 1 h segnaposto) restano 0.
-        prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate) || (sum(members, (m) => m.allocated_hours) >= 8 ? sum(members, (m) => m.allocated_hours) / 8 : 0)),
+        prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate) || (sum(projMembers, (m) => m.allocated_hours) >= 8 ? sum(projMembers, (m) => m.allocated_hours) / 8 : 0)),
         prop_price: round(sum(liveSo, (s) => s.x_studio_prezzo_indicato_in_proposta), 2),
         act_days: round(sum(Object.values(monthlyDays), (d) => d)),
-        act_rev: invoicedTotal,
-        draft_rev: draftTotal,
+        act_rev: round(invoicedTotal - assRev, 2),
+        draft_rev: round(draftTotal - assDraft, 2),
         // Forecast = fatture confermate + bozze + previsioni a consuntivo
-        fc_rev: round(invoicedTotal + draftTotal + consuntiviTotal, 2),
+        fc_rev: round(invoicedTotal + draftTotal + consuntiviTotal - assRev - assDraft, 2),
         baseline_excluded: [],
         // ordini senza "Prezzo indicato in proposta" (baseline a zero per quell'ordine)
         baseline_missing: liveSo.filter((s) => !s.x_studio_prezzo_indicato_in_proposta).map((s) => s.name),
@@ -495,6 +532,9 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       overdue_total: round(sum(overdue, (i) => i.amount), 2),
       overdue_count: overdue.length,
       monthlyDays,
+      assistenza_excluded: bucketList[bi].mixed
+        ? { projects: members.filter((m) => assProj.has(m.id)).map((m) => m.name), days: round(assDays[bi]), revenue: assRev, draft: assDraft }
+        : null,
       omaggio_days: notaDays("Omaggio"),
       sospese_days: notaDays("Sospese"),
     },
