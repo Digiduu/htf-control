@@ -95,6 +95,21 @@ generazione precedente di Report Progetti Digiduu
 SharePoint per ogni cliente non era in scope di questo aggiornamento. Vedi i
 "Limiti noti" mostrati in fondo alla pagina del modulo per il dettaglio.
 
+**Dal 04/12/2026 SAL e Certificati si cercano a ogni aggiornamento** con il
+connettore Microsoft 365 (`sharepoint_search`, tutte le pagine dei risultati):
+
+- SAL: query `filename:SAL`
+- Certificati: query `"regolarmente eseguiti in conformità al Contratto"`
+
+I risultati (nome, indirizzo, data di modifica) vanno salvati nella cartella
+dei dati grezzi come `sharepoint_docs.json`:
+`{ "docs": [{ "kind": "sal" | "certificato", "name", "url", "date": "YYYY-MM-DD" }] }`.
+`build-portfolio-fixture.mjs` li abbina alle schede (nome cliente nel nome del
+file, poi codice DDxxxxx, poi sito SharePoint del cliente), scarta modelli,
+appunti OneNote, offerte, file precedenti al 2025 e file in OneDrive personali
+senza il nome del cliente, e li aggiunge a quelli della generazione precedente
+(massimo 5 più recenti per tipo e per scheda).
+
 ```bash
 node scripts/import-portfolio-progetti-digiduu-fixtures.mjs
 ```

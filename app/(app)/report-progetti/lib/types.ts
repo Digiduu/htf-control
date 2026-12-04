@@ -59,6 +59,8 @@ export interface Doc {
   location: string;
   date?: string | null;
   note?: string | null;
+  // Link al file su SharePoint (documenti trovati dal 04/12/2026)
+  url?: string | null;
 }
 
 export interface Group {
@@ -76,6 +78,18 @@ export interface Group {
   // Turni di Planning dei mesi passati (ultimi 12 mesi, dal 01/12/2026), per
   // confrontare pianificate e spese mese per mese. Non entrano nei totali.
   planning_past?: { months: string[]; by_resource: { resource: string; role: string; days: Record<string, number>; total: number }[] };
+  // Portfolio (dal 04/12/2026): progetti di Assistenza agganciati alla scheda
+  // le cui ore e i cui canoni fatturati NON entrano nei totali del progetto.
+  assistenza_excluded?: {
+    projects: string[];
+    days: number;
+    revenue: number;
+    draft: number;
+    monthly?: Record<string, number>;
+    by_resource?: Record<string, Record<string, number>>;
+    // true quando il pulsante "Includi ore di assistenza" le ha rimesse nei totali
+    included?: boolean;
+  } | null;
   // Ordini di vendita del gruppo senza "Prezzo indicato in proposta".
   baseline_missing?: string[];
   // Previsioni di fattura a consuntivo (piano di fatturazione, stato
@@ -115,6 +129,20 @@ export interface Group {
   // totale (vedi migration 20261009140000_ppd_omaggio_sospese.sql).
   omaggio_days: number;
   sospese_days: number;
+  // Portfolio (dal 04/12/2026): dettaglio per voce degli ordini della scheda,
+  // fatturato e giornate a foglio ore registrate su quella voce.
+  so_lines?: SoLineDetail[] | null;
+}
+
+export interface SoLineDetail {
+  order: string | null;
+  name: string;
+  ordered: number;
+  invoiced: number;
+  draft: number;
+  days: number;
+  canone: boolean;
+  invoices: { number: string | null; date: string | null; state: "posted" | "draft"; amount: number }[];
 }
 
 export interface ProjectLeaderReport {

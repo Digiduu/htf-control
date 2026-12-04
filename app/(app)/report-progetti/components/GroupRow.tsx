@@ -189,6 +189,9 @@ export function GroupDetail({
   todayISO,
   numberedSections = false,
   cashflowReplacement,
+  hideNotes = false,
+  afterCashflow,
+  collapsibleInvoices = false,
 }: {
   group: Group;
   highlightKpis?: boolean;
@@ -203,6 +206,13 @@ export function GroupDetail({
   // Portfolio: al posto delle quattro schede economiche (es. "vedi sopra"
   // quando coincidono con il recap del cliente, che ha un solo progetto).
   cashflowReplacement?: ReactNode;
+  // Nuovo portfolio: le note/alert sono raggruppati dalla pagina in un unico
+  // riquadro in alto, qui non vanno ripetuti.
+  hideNotes?: boolean;
+  // Nuovo portfolio: contenuto subito sotto le schede economiche.
+  afterCashflow?: ReactNode;
+  // Nuovo portfolio: tabella fatture chiusa, si apre con "Esplodi fatture".
+  collapsibleInvoices?: boolean;
 }) {
   const sforamento = getAlerts(g).find((a) => a.key === "sforamento");
   const zeroRevFlag = g.act_rev === 0 && g.act_days > 0;
@@ -223,12 +233,32 @@ export function GroupDetail({
         />
       )}
 
+      {afterCashflow}
+
+      {!hideNotes && (<>
       {!!g.fc_consuntivi && (
         <div className="rounded-md border-l-4 border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
           <b>
             <span className="text-amber-500">*</span> Ricavi forecast con previsioni da consuntivi: {fmtEUR(g.fc_consuntivi)}
           </b>{" "}
           — {(g.fc_consuntivi_lines || []).map((c) => `${fmtDate(c.date)} ${fmtEUR(c.amount)}${c.order ? ` (${c.order}${c.name ? `, ${c.name}` : ""})` : ""}`).join(" · ")}
+        </div>
+      )}
+      {g.assistenza_excluded && (
+        <div className="rounded-md border-l-4 border-violet-300 bg-violet-50 px-3.5 py-2.5 text-xs text-violet-900">
+          <b>{g.assistenza_excluded.included ? "Assistenza inclusa nei totali del progetto:" : "Assistenza esclusa dai totali del progetto:"}</b>{" "}
+          {fmtDays(g.assistenza_excluded.days)} gg spese
+          {g.assistenza_excluded.revenue || g.assistenza_excluded.draft ? (
+            <>
+              {" "}
+              · canoni {fmtEUR(g.assistenza_excluded.revenue)} fatturati
+              {g.assistenza_excluded.draft ? ` + ${fmtEUR(g.assistenza_excluded.draft)} in bozza` : ""}
+            </>
+          ) : null}{" "}
+          — {g.assistenza_excluded.projects.length ? g.assistenza_excluded.projects.join(", ") : "canone di assistenza nell’ordine del progetto"}.{" "}
+          {g.assistenza_excluded.included
+            ? "Incluse con il pulsante “Includi ore di assistenza”."
+            : "Si seguono nel Report Assistenza; le fatture qui sotto restano tutte elencate."}
         </div>
       )}
       {sforamento && (
@@ -265,6 +295,7 @@ export function GroupDetail({
           )}
         </div>
       )}
+      </>)}
 
       <div className="flex flex-wrap gap-x-6 gap-y-1.5 border-t border-dashed border-gray-300 pt-3 text-xs text-gray-500">
         <span>
@@ -292,7 +323,7 @@ export function GroupDetail({
       </div>
 
       {milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} index={n("milestone")} />}
-      <InvoiceTable group={g} index={n("fatture")} />
+      <InvoiceTable group={g} index={n("fatture")} collapsible={collapsibleInvoices} />
       <PlanningTable group={g} fromMonthStart={planningFromMonthStart} spentByMonth={spentByMonth} currentMonth={currentMonth} index={n("planning")} />
       {!milestonesFirst && <MilestonesTable milestones={g.milestones} todayISO={todayISO} index={n("milestone")} />}
       <TaskStagesSummary group={g} index={n("lavori")} />
@@ -398,15 +429,26 @@ function SectionHeader({ title, totals, index }: { title: string; totals?: strin
   );
 }
 
-function InvoiceTable({ group: g, index }: { group: Group; index?: number }) {
+function InvoiceTable({ group: g, index, collapsible = false }: { group: Group; index?: number; collapsible?: boolean }) {
   const rows: Invoice[] = g.invoices || [];
+  const [expanded, setExpanded] = useState(!collapsible);
   let totalsTxt = `Emesse ${fmtEUR(g.invoiced_total)} · Pagate ${fmtEUR(g.paid_total)} · In bozza ${fmtEUR(g.draft_total)}`;
   if (g.overdue_total > 0) totalsTxt += ` · Scadute ${fmtEUR(g.overdue_total)}`;
 
   return (
     <div className="border-t border-dashed border-gray-300 pt-3">
       <SectionHeader title="Fatture" totals={totalsTxt} index={index} />
-      {!rows.length ? (
+      {collapsible && rows.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className={`mb-2 rounded-full px-4 py-1.5 text-xs font-bold shadow-sm ${expanded ? "bg-fuchsia-600 text-white" : "bg-gradient-to-r from-violet-600 to-pink-500 text-white hover:opacity-90"}`}
+        >
+          {expanded ? "▾ Chiudi fatture" : `▸ Esplodi fatture (${rows.length})`}
+        </button>
+      )}
+      {!expanded ? null : !rows.length ? (
         <p className="text-xs italic text-gray-500">Nessuna fattura collegata all&apos;ordine di vendita.</p>
       ) : (
         <div className="overflow-x-auto">
@@ -534,6 +576,12 @@ function PlanningTable({
     return { ...r, first };
   });
   const months = [...new Set([...pastMonths, ...(plan?.months || []), ...(showSpent && spentNow > 0 ? [cur] : [])])].sort();
+  // Totale speso: somma delle giornate spese nei mesi mostrati (passati + corrente).
+  const spentMonths = months.filter((m) => m <= cur);
+  const rowSpentTotal = (r: { resource: string; first: boolean }) => (r.first ? spentMonths.reduce((a, m) => a + spentOf(r.resource, m), 0) : 0);
+  // Pianificato negli stessi mesi, per colorare il totale speso (verde entro, rosso oltre)
+  const rowPlannedSoFar = (r: { resource: string; first: boolean; days: Record<string, number> }) =>
+    spentMonths.reduce((a, m) => a + (m < cur ? (r.first ? pastPlanOf(r.resource, m) : 0) : r.days[m] || 0), 0);
   const plannedIn = (m: string) => (m < cur ? pastPlan.reduce((a, r) => a + (r.days[m] || 0), 0) : planned.reduce((a, r) => a + (r.days[m] || 0), 0));
   const title = fromMonthStart ? "Pianificazione dal mese corrente (Planning)" : "Pianificazione residua (Planning)";
   const unit = fromMonthStart ? "gg pianificate" : "gg residue";
@@ -560,6 +608,7 @@ function PlanningTable({
                   </th>
                 ))}
                 <th className="border-b border-gray-200 px-2 py-1.5 text-right">Totale pian.</th>
+                {showSpent && <th className="border-b border-gray-200 px-2 py-1.5 text-right">Totale speso</th>}
               </tr>
             </thead>
             <tbody>
@@ -596,6 +645,11 @@ function PlanningTable({
                   <td className="border-b border-gray-100 px-2 py-1.5 text-right font-mono font-semibold tabular-nums text-gray-900">
                     {r.total ? fmtDays(r.total) : "—"}
                   </td>
+                  {showSpent && (
+                    <td className="border-b border-gray-100 px-2 py-1.5 text-right font-mono font-semibold tabular-nums text-gray-900">
+                      {hasResSpent && (rowSpentTotal(r) || rowPlannedSoFar(r)) ? <SpentOnly planned={rowPlannedSoFar(r)} spent={rowSpentTotal(r)} /> : "—"}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -612,6 +666,9 @@ function PlanningTable({
                     </td>
                   ))}
                   <td className="border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums">{fmtDays(plan?.total_days || 0)}</td>
+                  <td className="border-t border-gray-300 px-2 py-1.5 text-right font-mono font-bold tabular-nums">
+                    <SpentOnly planned={spentMonths.reduce((a, m) => a + plannedIn(m), 0)} spent={spentMonths.reduce((a, m) => a + spentIn(m), 0)} />
+                  </td>
                 </tr>
               </tfoot>
             )}
@@ -624,6 +681,19 @@ function PlanningTable({
 
 // "pianificate / spese" di un mese in una cella: le spese in verde se entro
 // le pianificate, in rosso se le superano.
+// Solo le giornate spese, colorate come in PlanSpent rispetto al pianificato.
+function SpentOnly({ planned, spent }: { planned: number; spent: number }) {
+  const over = spent > planned;
+  return (
+    <b
+      className={`font-mono tabular-nums ${over ? "text-red-600" : "text-emerald-600"}`}
+      title={`${fmtDays(spent)} gg spese su ${fmtDays(planned)} gg pianificate negli stessi mesi${over ? " (oltre il pianificato)" : ""}`}
+    >
+      {spent ? fmtDays(spent) : "0"}
+    </b>
+  );
+}
+
 function PlanSpent({ planned, spent }: { planned: number; spent: number }) {
   const over = spent > planned;
   return (
@@ -730,7 +800,15 @@ function DocSection({ title, docs, emptyIcon, index }: { title: string; docs: Do
         <div className="divide-y divide-gray-100">
           {docs.map((d, i) => (
             <div key={i} className="py-1.5">
-              <div className="text-xs font-semibold text-gray-900">{d.name}</div>
+              <div className="text-xs font-semibold text-gray-900">
+                {d.url ? (
+                  <a href={d.url} target="_blank" rel="noopener noreferrer" className="hover:text-violet-700 hover:underline">
+                    {d.name} ↗
+                  </a>
+                ) : (
+                  d.name
+                )}
+              </div>
               <div className="text-[11px] text-gray-500">
                 {d.location}
                 {d.date ? ` · ${fmtDate(d.date)}` : ""}

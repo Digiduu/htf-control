@@ -35,7 +35,10 @@
 //   corrente finiscono solo in planning_past: giornate da fare, pianificazione
 //   futura e plan_days non cambiano.
 // - Ore mensili e giornate Omaggio/Sospese: account.analytic.line, ore/8.
-// - Documenti SAL/Certificato: non vengono da Odoo, ripresi per id gruppo
+// - Documenti SAL/Certificato: dal 04/12/2026 cercati su SharePoint a ogni
+//   aggiornamento (sharepoint_docs.json, vedi il blocco "Documenti SAL /
+//   Certificato da SharePoint" più sotto) e aggiunti a quelli già presenti;
+//   senza quel file restano solo quelli ripresi per id gruppo
 //   dall'ultima generazione esistente.
 //
 // File attesi in <raw>: projects.json, analytic.json, projects_so.json,
@@ -152,6 +155,87 @@ const bucketList = [...buckets.values()].map(({ padre, members }) => {
   return { padre, members, ids: members.map((m) => m.id), soIds: soIdsOf(members) };
 });
 
+// --- Assistenza agganciata (dal 04/12/2026) -------------------------------
+// Un progetto di Assistenza (nome con "Assistenza") nello stesso gruppo di
+// altri progetti (stesso Progetto Padre, es. "Penta - Assistenza" sotto
+// "Penta - Affiancamento alla crescita") resta nella scheda, ma le sue ore,
+// i suoi turni di Planning e le sue "Ore previste" non contano nel progetto,
+// e nemmeno le righe di fattura "Canone / Assistenza" degli ordini del gruppo
+// (invoice_lines.json, facoltativo: account.move.line [sale_line_ids.order_id
+// in <tutti gli ordini del portfolio>, parent_state != cancel,
+// price_subtotal != 0, product_id.name ilike "canone" | "assistenza"], campi
+// id, move_id, product_id, price_subtotal). Si seguono nel Report Assistenza.
+// Dal 04/12/2026 i canoni sono esclusi dai ricavi di OGNI scheda di progetto
+// (anche senza progetto di Assistenza agganciato, es. IMA, AMG, Service43) e
+// restano solo nelle schede di sola assistenza.
+const isAssistenza = (p) => /assistenza/i.test(p.name || "");
+const assProj = new Set();
+for (const b of bucketList) {
+  b.mixed = b.members.some(isAssistenza) && b.members.some((m) => !isAssistenza(m));
+  if (b.mixed) for (const m of b.members) if (isAssistenza(m)) assProj.add(m.id);
+}
+const assDays = bucketList.map(() => 0);
+// Dettaglio per mese e per persona: serve al pulsante "Includi ore di
+// assistenza" della pagina, che le rimette nei totali.
+const assMonthly = bucketList.map(() => ({}));
+const assByRes = bucketList.map(() => ({}));
+const CANONE = /canone|assistenza/i;
+const canoneByMove = new Map();
+for (const l of optional("invoice_lines.json")?.records || []) {
+  if (!CANONE.test(l.product_id?.[1] || "") || !l.move_id) continue;
+  canoneByMove.set(l.move_id[0], (canoneByMove.get(l.move_id[0]) || 0) + (l.price_subtotal || 0));
+}
+
+// --- Dettaglio ricavi per voce d'ordine (dal 04/12/2026, facoltativo) ------
+// Per il pulsante "Esplodi dettaglio ricavi": per ogni riga degli ordini della
+// scheda, fatturato (confermato / in bozza) e ore a foglio ore registrate su
+// quella riga (account.analytic.line.so_line), quindi il ricavo medio/gg.
+// File (tutti sugli ordini del portfolio):
+// - so_line_detail.json: sale.order.line [order_id in ordini, display_type = false],
+//   campi order_id, name, price_subtotal, untaxed_amount_invoiced, product_uom_qty, is_downpayment
+// - so_invoice_lines.json: account.move.line [sale_line_ids.order_id in ordini,
+//   parent_state in (posted, draft), display_type = product], campi
+//   sale_line_ids, price_subtotal, parent_state, date, move_name, move_type
+// - ts_so_line_month.json: aggregate account.analytic.line [so_line.order_id in
+//   ordini, project_id != false] per so_line, date:month, somma unit_amount
+const soLineRecs = optional("so_line_detail.json")?.records || null;
+const soLinesByOrder = new Map();
+if (soLineRecs) {
+  const invBySoLine = new Map();
+  for (const l of optional("so_invoice_lines.json")?.records || []) {
+    const sign = l.move_type === "out_refund" ? -1 : 1;
+    for (const id of l.sale_line_ids || []) {
+      const list = invBySoLine.get(id) || [];
+      list.push({ number: l.move_name || null, date: l.date || null, state: l.parent_state, amount: round(sign * (l.price_subtotal || 0), 2) });
+      invBySoLine.set(id, list);
+    }
+  }
+  const hoursBySoLine = new Map();
+  for (const g of optional("ts_so_line_month.json")?.groups || []) {
+    if (!g.so_line) continue;
+    hoursBySoLine.set(g.so_line[0], (hoursBySoLine.get(g.so_line[0]) || 0) + (g["unit_amount:sum"] || 0));
+  }
+  for (const l of [...soLineRecs].sort((a, b) => a.id - b.id)) {
+    const inv = (invBySoLine.get(l.id) || []).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    const posted = inv.filter((i) => i.state === "posted");
+    const hours = hoursBySoLine.get(l.id) || 0;
+    const row = {
+      order: l.order_id?.[1] || null,
+      name: (l.name || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join(" · ").slice(0, 160),
+      ordered: round(l.price_subtotal || 0, 2),
+      invoiced: round(sum(posted, (i) => i.amount), 2),
+      draft: round(sum(inv.filter((i) => i.state === "draft"), (i) => i.amount), 2),
+      days: round(hours / 8, 4),
+      canone: CANONE.test(l.name || ""),
+      invoices: inv.map(({ number, date, state, amount }) => ({ number, date, state, amount })),
+    };
+    if (!row.ordered && !row.invoiced && !row.draft && !row.days) continue;
+    const key = l.order_id?.[0];
+    if (!soLinesByOrder.has(key)) soLinesByOrder.set(key, []);
+    soLinesByOrder.get(key).push(row);
+  }
+}
+
 // --- Logica "per ordine di vendita" (attiva se ci sono i file facoltativi) ---
 // - Baseline: x_studio_prezzo_indicato_in_proposta ("Prezzo indicato in
 //   proposta") e x_studio_quantit_totale_giornate ("Quantità totale
@@ -227,6 +311,7 @@ const targetGroupBySo = (projectId, so) => {
 const slotsByGroup = bucketList.map(() => []);
 for (const s of slots) {
   const pid = s.project_id?.[0];
+  if (assProj.has(pid)) continue;
   const i = BY_ORDER ? targetGroupBySo(pid, s.sale_line_id ? lineOrder.get(s.sale_line_id[0]) : undefined) : projGroup.get(pid);
   if (i != null) slotsByGroup[i].push(s);
 }
@@ -261,6 +346,15 @@ let movedHours = 0;
 if (BY_ORDER) {
   for (const r of tsTaskMonth) {
     const pid = r.project_id?.[0];
+    if (assProj.has(pid)) {
+      const j = projGroup.get(pid);
+      if (j != null) {
+        assDays[j] += r["unit_amount:sum"] / 8;
+        const month = r["date:month"][0].slice(0, 7);
+        assMonthly[j][month] = round((assMonthly[j][month] || 0) + r["unit_amount:sum"] / 8);
+      }
+      continue;
+    }
     const i = targetGroup(pid, r.task_id?.[0]);
     if (i == null) continue;
     if (i !== projGroup.get(pid)) movedHours += r["unit_amount:sum"];
@@ -268,6 +362,15 @@ if (BY_ORDER) {
     orderMonthly[i][month] = (orderMonthly[i][month] || 0) + r["unit_amount:sum"] / 8;
   }
   for (const r of tsTaskEmployee) {
+    if (assProj.has(r.project_id?.[0])) {
+      const j = projGroup.get(r.project_id[0]);
+      if (j != null && r.employee_id) {
+        const month = r["date:month"][0].slice(0, 7);
+        const res = (assByRes[j][r.employee_id[1]] ||= {});
+        res[month] = round((res[month] || 0) + r["unit_amount:sum"] / 8);
+      }
+      continue;
+    }
     const i = targetGroup(r.project_id?.[0], r.task_id?.[0]);
     const month = r["date:month"][0].slice(0, 7);
     if (i == null || !r.employee_id) continue;
@@ -276,8 +379,28 @@ if (BY_ORDER) {
   }
 }
 
+// Ordine collegato a più schede (es. Brombal DD10013 su "Affiancamento" e
+// "Assistenza", GMA DD10118 anche su una scheda archiviata): valori economici
+// (fatture, baseline, consuntivi) in UNA sola scheda, la "proprietaria":
+// prima una scheda di progetto attiva, poi di progetto, poi attiva. Le righe
+// di canone vanno invece alla scheda di sola assistenza, se c'è.
+const isAssGroup = (b) => b.members.every(isAssistenza);
+const soOwner = new Map();
+const soAssOwner = new Map();
+for (const [so, list] of orderGroups) {
+  if (list.length < 2) continue;
+  const pick = (fn) => list.find((i) => fn(bucketList[i]));
+  const proj = (b) => !isAssGroup(b);
+  const act = (b) => b.members.some((m) => m.active);
+  soOwner.set(so, pick((b) => proj(b) && act(b)) ?? pick(proj) ?? pick(act) ?? list[0]);
+  const a = pick((b) => isAssGroup(b) && act(b)) ?? pick(isAssGroup);
+  if (a != null) soAssOwner.set(so, a);
+}
+const ownsSo = (bi, so) => !soOwner.has(so) || soOwner.get(so) === bi;
+
 const groups = [];
 for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
+  const assGroup = isAssGroup(bucketList[bi]);
   const canon = (padre && members.find((m) => m.name === padre)) || members[0];
   const idSet = new Set(ids);
 
@@ -299,14 +422,32 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
     const s = saleOrders.get(id);
     return { id, name: s?.name ?? null, date_start: s?.date_order ? s.date_order.slice(0, 10) : null, date_end: s?.x_studio_data_fine_progetto || null };
   });
-  const invIds = [...new Set(soIds.flatMap((id) => saleOrders.get(id)?.invoice_ids || []))];
-  const invoices = invIds
+  // Quota di ogni fattura che conta nei ricavi di questa scheda, e canoni
+  // esclusi (solo la scheda proprietaria li segnala, per non duplicarli).
+  const shareOf = new Map();
+  const canoneOut = new Map();
+  for (const so of soIds) {
+    for (const id of saleOrders.get(so)?.invoice_ids || []) {
+      const m = moves.get(id);
+      if (!m || shareOf.has(id)) continue;
+      const can = Math.min(canoneByMove.get(id) || 0, m.amount_untaxed || 0);
+      const proj = (m.amount_untaxed || 0) - can;
+      const owner = ownsSo(bi, so);
+      const canHere = assGroup && (!soAssOwner.has(so) || soAssOwner.get(so) === bi);
+      const share = (owner ? proj : 0) + (canHere ? can : 0);
+      if (!owner && !share) continue; // fattura di un ordine che appartiene a un'altra scheda
+      shareOf.set(id, round(share, 2));
+      if (owner && !assGroup && can) canoneOut.set(id, round(can, 2));
+    }
+  }
+  const invoices = [...shareOf.keys()]
     .map((id) => moves.get(id))
     .filter((m) => m && m.state !== "cancel")
     .map((m) => {
       const is_credit_note = m.move_type === "out_refund";
       const due = m.invoice_date_due || null;
       return {
+        _id: m.id,
         date: m.invoice_date || null,
         due_date: due,
         state: m.state,
@@ -411,28 +552,39 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
 
   // Valori economici: per ordine di vendita (BY_ORDER) o, come prima, dai
   // campi pf_* dei progetti
-  const liveSo = soIds.map((id) => soProp.get(id)).filter((s) => s && s.state !== "cancel");
+  const ownSoIds = soIds.filter((so) => ownsSo(bi, so));
+  const liveSo = ownSoIds.map((id) => soProp.get(id)).filter((s) => s && s.state !== "cancel");
   const invoicedTotal = round(sum(posted, signed), 2);
   const draftTotal = round(sum(invoices.filter((i) => i.state === "draft"), signed), 2);
   const consuntivi = BY_ORDER
-    ? soIds
+    ? ownSoIds
         .flatMap((id) => (consuntiviBySo.get(id) || []).map((c) => ({ ...c, order: soProp.get(id)?.name || saleOrders.get(id)?.name || null })))
         .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
     : [];
   const consuntiviTotal = round(sum(consuntivi, (c) => c.amount), 2);
+  // Ricavi della scheda = quote delle fatture che le spettano; canoni esclusi
+  const sgn = (i) => (i.is_credit_note ? -1 : 1);
+  const shareSigned = (i) => (shareOf.get(i._id) || 0) * sgn(i);
+  const assSigned = (i) => (canoneOut.get(i._id) || 0) * sgn(i);
+  const drafts = invoices.filter((i) => i.state === "draft");
+  const shareRev = round(sum(posted, shareSigned), 2);
+  const shareDraft = round(sum(drafts, shareSigned), 2);
+  const assRev = round(sum(posted, assSigned), 2);
+  const assDraft = round(sum(drafts, assSigned), 2);
+  const projMembers = members.filter((m) => !assProj.has(m.id));
   const eco = BY_ORDER
     ? {
         // Giornate ordinate: "Quantità totale giornate" degli ordini; se è vuota
         // su tutti gli ordini del gruppo, le "Ore previste" dei progetti
         // (allocated_hours) / 8 (dal 01/12/2026, es. IMA DD10353: 480 h = 60 gg);
         // sotto le 8 ore (es. 1 h segnaposto) restano 0.
-        prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate) || (sum(members, (m) => m.allocated_hours) >= 8 ? sum(members, (m) => m.allocated_hours) / 8 : 0)),
+        prop_days: round(sum(liveSo, (s) => s.x_studio_quantit_totale_giornate) || (sum(projMembers, (m) => m.allocated_hours) >= 8 ? sum(projMembers, (m) => m.allocated_hours) / 8 : 0)),
         prop_price: round(sum(liveSo, (s) => s.x_studio_prezzo_indicato_in_proposta), 2),
         act_days: round(sum(Object.values(monthlyDays), (d) => d)),
-        act_rev: invoicedTotal,
-        draft_rev: draftTotal,
+        act_rev: shareRev,
+        draft_rev: shareDraft,
         // Forecast = fatture confermate + bozze + previsioni a consuntivo
-        fc_rev: round(invoicedTotal + draftTotal + consuntiviTotal, 2),
+        fc_rev: round(shareRev + shareDraft + consuntiviTotal, 2),
         baseline_excluded: [],
         // ordini senza "Prezzo indicato in proposta" (baseline a zero per quell'ordine)
         baseline_missing: liveSo.filter((s) => !s.x_studio_prezzo_indicato_in_proposta).map((s) => s.name),
@@ -480,7 +632,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       fc_consuntivi: consuntiviTotal,
       fc_consuntivi_lines: consuntivi,
       sale_orders,
-      invoices,
+      invoices: invoices.map(({ _id, ...i }) => i),
       invoiced_total: invoicedTotal,
       draft_total: draftTotal,
       paid_total: round(paidInv - Math.max(0, creditNotes - reversedInv), 2),
@@ -495,10 +647,107 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       overdue_total: round(sum(overdue, (i) => i.amount), 2),
       overdue_count: overdue.length,
       monthlyDays,
+      assistenza_excluded: bucketList[bi].mixed || assRev || assDraft
+        ? { projects: members.filter((m) => assProj.has(m.id)).map((m) => m.name), days: round(assDays[bi]), revenue: assRev, draft: assDraft, monthly: assMonthly[bi], by_resource: assByRes[bi] }
+        : null,
       omaggio_days: notaDays("Omaggio"),
       sospese_days: notaDays("Sospese"),
+      so_lines: soLineRecs ? ownSoIds.flatMap((id) => soLinesByOrder.get(id) || []) : null,
     },
   });
+}
+
+// --- Documenti SAL / Certificato da SharePoint (dal 04/12/2026) ------------
+// sharepoint_docs.json (facoltativo) = risultati di due ricerche fatte a ogni
+// aggiornamento con il connettore Microsoft 365 (sharepoint_search, tutte le
+// pagine), salvati come { docs: [{ kind: "sal"|"certificato", name, url, date }] }:
+// - SAL:         query  filename:SAL
+// - Certificato: query  "regolarmente eseguiti in conformità al Contratto"
+//   (frase del modello Digiduu di certificato)
+// Abbinamento a una scheda, in quest'ordine: nome cliente nel nome del file,
+// codice DDxxxxx nel nome/percorso, nome del sito SharePoint del cliente.
+// Esclusi: modelli, appunti OneNote, offerte, file più vecchi del 2025, file
+// in OneDrive personali senza il nome del cliente nel nome. I documenti già
+// presenti nella generazione precedente restano (non si perdono quelli
+// abbinati a mano); per scheda si tengono al massimo i 5 più recenti per tipo.
+const spDocs = optional("sharepoint_docs.json")?.docs || null;
+if (spDocs) {
+  const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const STOP = new Set(["srl", "spa", "sas", "snc", "s", "r", "l", "group", "gruppo", "italia", "service", "servizi", "sistemi", "engineering", "impianti", "consulting", "solutions", "automation", "societa", "benefit", "machine", "care", "unipersonale", "serramenti", "pavimenti", "legno", "holding", "international", "cooperativa", "sociale", "giocattoli", "soluzioni", "pietra", "trasporti", "digital", "system", "officine", "termoidraulica", "roberto", "per", "and", "the", "di", "del", "della", "digiduu", "oriens", "htf", "progetto", "progetti"]);
+  const clientKeys = (partner) => {
+    const words = norm((partner || "").split(",")[0]).split(" ").filter(Boolean);
+    const keys = new Set(words.filter((w) => w.length >= 3 && !STOP.has(w)));
+    const LEGAL = ["srl", "spa", "sas", "snc", "s", "r", "l", "unipersonale"];
+    const core = words.filter((w) => !LEGAL.includes(w));
+    const joined = (core.every((w) => w.length === 1) || core.length <= 3 && core.some((w) => w.length === 1) ? core : core.slice(0, 2)).join("");
+    if (joined.length >= 3 && !STOP.has(core[0])) keys.add(joined);
+    return [...keys];
+  };
+  const codesOf = (s) => {
+    const out = new Set();
+    for (const m of (s || "").matchAll(/DD ?(\d{5}|\d{3})(?!\d)/gi)) out.add("DD" + (m[1].length === 3 ? "10" + m[1] : m[1]));
+    return out;
+  };
+  const all = groups.map(({ group: g }) => ({
+    g,
+    keys: clientKeys(g.partner),
+    codes: new Set([...codesOf(g.name), ...g.sale_orders.flatMap((s) => [...codesOf(s.name)])]),
+  }));
+  const fileWords = (name) => norm(name.replace(/\.[a-z0-9]+$/i, "")).split(" ");
+  const hasKey = (words, keys) => keys.some((k) => words.some((w) => w === k || (k.length >= 5 && w.startsWith(k))));
+  const found = new Map(); // group id -> { sal: [], certificato: [] }
+  for (const d of spDocs) {
+    const url = decodeURI(d.url || "");
+    if (!d.date || d.date < "2025-01-01") continue;
+    if (/modell|template|nonusare|DD00000/i.test(d.name + " " + url)) continue;
+    if (/\.one$|\/SiteAssets\//i.test(url)) continue;
+    if (/\/Offerte\//i.test(url) && !/\/SAL\//i.test(url)) continue;
+    const personal = /-my\.sharepoint\.com\/personal\//i.test(url);
+    const site = (url.match(/\/sites\/([^/]+)/i) || [])[1] || "";
+    const siteKey = norm(site).replace(/ /g, "").replace(/digiduu/g, "").replace(/^team/, "");
+    const words = fileWords(d.name);
+    const docCodes = codesOf(d.name + " " + url);
+    let hit = all.filter((x) => hasKey(words, x.keys));
+    if (!hit.length) hit = all.filter((x) => [...docCodes].some((c) => x.codes.has(c)));
+    if (!hit.length && !personal && siteKey.length >= 3) hit = all.filter((x) => x.keys.some((k) => siteKey === k || siteKey.startsWith(k)));
+    if (!hit.length) continue;
+    // Dentro lo stesso cliente, se il codice indica una scheda precisa si usa quella
+    const byCode = hit.filter((x) => [...docCodes].some((c) => x.codes.has(c)));
+    if (byCode.length) hit = byCode;
+    const parts = url.split("/");
+    const folders = personal
+      ? "OneDrive"
+      : `SharePoint · sito ${site} / ${parts.slice(parts.findIndex((p) => /^sites$/i.test(p)) + 2, -1).filter((p) => !/^Documenti condivisi$|^Shared Documents$/i.test(p)).join(" / ")}`;
+    const doc = { name: d.name, location: folders.replace(/ \/ $/, ""), date: d.date, url: d.url };
+    for (const x of hit) {
+      const e = found.get(x.g.id) || { sal: [], certificato: [] };
+      e[d.kind === "certificato" ? "certificato" : "sal"].push(doc);
+      found.set(x.g.id, e);
+    }
+  }
+  const merge = (prev, add) => {
+    const seen = new Set();
+    return [...add, ...prev]
+      .filter((d) => {
+        const k = `${d.name}|${d.location}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
+      .slice(0, 5);
+  };
+  let nSal = 0;
+  let nCert = 0;
+  for (const { group: g } of groups) {
+    const e = found.get(g.id);
+    if (!e) continue;
+    g.sal_docs = merge(g.sal_docs, e.sal);
+    g.cert_docs = merge(g.cert_docs, e.certificato);
+    nSal += e.sal.length ? 1 : 0;
+    nCert += e.certificato.length ? 1 : 0;
+  }
+  console.log(`ℹ SharePoint: SAL trovati per ${nSal} schede, certificati per ${nCert} schede`);
 }
 
 // Raggruppa per Project Leader (stessa forma delle generazioni precedenti)

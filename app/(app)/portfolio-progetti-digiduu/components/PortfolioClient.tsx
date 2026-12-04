@@ -7,6 +7,35 @@ import { Kpi, KpiGrid } from "../../report-progetti/components/Kpis";
 import MonthlyCalendarTable from "./MonthlyCalendarTable";
 import MethodNotes from "./MethodNotes";
 
+// "Includi ore di assistenza": rimette nei totali di ogni scheda le ore e i
+// canoni dei progetti di Assistenza agganciati (esclusi di default).
+type Groups = ProjectLeaderReport["groups"];
+function addMonths(a: Record<string, number> = {}, b: Record<string, number> = {}) {
+  const out = { ...a };
+  for (const [m, d] of Object.entries(b)) out[m] = (out[m] || 0) + d;
+  return out;
+}
+function withAssistenza(groups: Groups, monthly: Record<number, Record<string, number>>) {
+  const outMonthly = { ...monthly };
+  const outGroups = groups.map((g) => {
+    const x = g.assistenza_excluded;
+    if (!x || x.included) return g;
+    outMonthly[g.id] = addMonths(monthly[g.id], x.monthly);
+    const spent = { ...(g.spent_by_resource || {}) };
+    for (const [name, byMonth] of Object.entries(x.by_resource || {})) spent[name] = addMonths(spent[name], byMonth);
+    return {
+      ...g,
+      act_days: g.act_days + x.days,
+      act_rev: g.act_rev + x.revenue,
+      draft_rev: (g.draft_rev || 0) + x.draft,
+      fc_rev: g.fc_rev + x.revenue + x.draft,
+      spent_by_resource: spent,
+      assistenza_excluded: { ...x, included: true },
+    };
+  });
+  return { groups: outGroups, monthly: outMonthly };
+}
+
 function sumOf(groups: ProjectLeaderReport["groups"], key: "omaggio_days" | "sospese_days") {
   return groups.reduce((a, g) => a + (g[key] || 0), 0);
 }
@@ -43,17 +72,23 @@ export default function PortfolioClient({
   // vedi computeYearScopedMetrics per come vengono ripartite le metriche
   // "per tutta la vita del progetto" (giornate ordinate, baseline, forecast).
   const [yearFilter, setYearFilter] = useState<number | null>(null);
+  const [includeAssistenza, setIncludeAssistenza] = useState(false);
 
   const pl = useMemo(() => allPls.find((p) => p.pl_name === selectedPl) ?? null, [allPls, selectedPl]);
+  const { groups: plGroups, monthly: monthlyByGroup } = useMemo(
+    () => (pl && includeAssistenza ? withAssistenza(pl.groups, monthlyDaysByGroupId) : { groups: pl?.groups || [], monthly: monthlyDaysByGroupId }),
+    [pl, includeAssistenza, monthlyDaysByGroupId]
+  );
+  const assistenzaCount = plGroups.filter((g) => g.assistenza_excluded).length;
 
   const filteredGroups = useMemo(() => {
     if (!pl) return [];
-    return pl.groups.filter((g) => (g.active ? g.stage !== "Completato" || showCompleted : showArchived));
-  }, [pl, showCompleted, showArchived]);
+    return plGroups.filter((g) => (g.active ? g.stage !== "Completato" || showCompleted : showArchived));
+  }, [pl, plGroups, showCompleted, showArchived]);
 
   const totals = useMemo(() => {
     if (yearFilter) {
-      const scoped = filteredGroups.map((g) => computeYearScopedMetrics(g, monthlyDaysByGroupId[g.id] || {}, yearFilter));
+      const scoped = filteredGroups.map((g) => computeYearScopedMetrics(g, monthlyByGroup[g.id] || {}, yearFilter));
       const sum = (key: keyof (typeof scoped)[number]) => scoped.reduce((a, s) => a + (s[key] || 0), 0);
       const propDays = sum("propDays");
       const propPrice = sum("propPrice");
@@ -78,7 +113,7 @@ export default function PortfolioClient({
     const omaggioDays = sumOf(filteredGroups, "omaggio_days");
     const sospeseDays = sumOf(filteredGroups, "sospese_days");
     return { propDays, propPrice, actRev, actDays, fcRev, fcDays, alertCount, omaggioDays, sospeseDays };
-  }, [filteredGroups, yearFilter, monthlyDaysByGroupId]);
+  }, [filteredGroups, yearFilter, monthlyByGroup]);
 
   if (!allPls.length) {
     return (
@@ -176,6 +211,16 @@ export default function PortfolioClient({
           <ToggleButton on={showArchived} onClick={() => setShowArchived((v) => !v)}>
             Archiviati ({pl.groups.filter((g) => !g.active).length})
           </ToggleButton>
+          {assistenzaCount > 0 && (
+            <>
+              <span className="mx-1 h-4 w-px bg-gray-300" aria-hidden />
+              <ToggleButton on={includeAssistenza} onClick={() => setIncludeAssistenza((v) => !v)}>
+                <span title="Rimette nei totali le ore e i canoni dei progetti di Assistenza agganciati alle schede">
+                  INCLUDI ORE DI ASSISTENZA ({assistenzaCount})
+                </span>
+              </ToggleButton>
+            </>
+          )}
         </div>
         <span className="text-xs text-gray-500">
           {filteredGroups.length} progett{filteredGroups.length === 1 ? "o" : "i"} mostrat
@@ -185,7 +230,7 @@ export default function PortfolioClient({
 
       <MonthlyCalendarTable
         groups={filteredGroups}
-        monthlyDaysByGroupId={monthlyDaysByGroupId}
+        monthlyDaysByGroupId={monthlyByGroup}
         todayISO={todayISO}
         analysisNoteByGroupId={analysisNoteByGroupId}
         yearFilter={yearFilter}

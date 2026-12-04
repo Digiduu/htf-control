@@ -167,6 +167,10 @@ async function loadPortfolio(date) {
         fc_consuntivi_lines: g.fc_consuntivi_lines ?? null,
         // Mesi passati (migration 20261201100000_ppd_planning_past.sql)
         planning_past: g.planning_past ?? null,
+        // Assistenza esclusa (migration 20261204100000_ppd_assistenza_excluded.sql)
+        assistenza_excluded: g.assistenza_excluded ?? null,
+        // Dettaglio ricavi per voce d'ordine (migration 20261204120000_ppd_so_lines.sql)
+        so_lines: g.so_lines ?? null,
       })),
       { onConflict: "id" }
     ),
@@ -197,8 +201,8 @@ async function loadPortfolio(date) {
     ),
     ppd_task_stages: groups.flatMap(({ g }) => g.task_stages.map((ts) => ({ group_id: g.id, stage: ts.stage, count: ts.count }))),
     ppd_documents: groups.flatMap(({ g }) => [
-      ...g.sal_docs.map((d) => ({ group_id: g.id, kind: "sal", name: d.name, location: d.location, doc_date: d.date, note: d.note })),
-      ...g.cert_docs.map((d) => ({ group_id: g.id, kind: "certificato", name: d.name, location: d.location, doc_date: d.date, note: d.note })),
+      ...g.sal_docs.map((d) => ({ group_id: g.id, kind: "sal", name: d.name, location: d.location, doc_date: d.date, note: d.note, url: d.url ?? null })),
+      ...g.cert_docs.map((d) => ({ group_id: g.id, kind: "certificato", name: d.name, location: d.location, doc_date: d.date, note: d.note, url: d.url ?? null })),
     ]),
   };
   for (const [table, rows] of Object.entries(children)) {
