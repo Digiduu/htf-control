@@ -78,7 +78,16 @@ export interface Group {
   planning_past?: { months: string[]; by_resource: { resource: string; role: string; days: Record<string, number>; total: number }[] };
   // Portfolio (dal 04/12/2026): progetti di Assistenza agganciati alla scheda
   // le cui ore e i cui canoni fatturati NON entrano nei totali del progetto.
-  assistenza_excluded?: { projects: string[]; days: number; revenue: number; draft: number } | null;
+  assistenza_excluded?: {
+    projects: string[];
+    days: number;
+    revenue: number;
+    draft: number;
+    monthly?: Record<string, number>;
+    by_resource?: Record<string, Record<string, number>>;
+    // true quando il pulsante "Includi ore di assistenza" le ha rimesse nei totali
+    included?: boolean;
+  } | null;
   // Ordini di vendita del gruppo senza "Prezzo indicato in proposta".
   baseline_missing?: string[];
   // Previsioni di fattura a consuntivo (piano di fatturazione, stato

@@ -233,7 +233,8 @@ export function GroupDetail({
       )}
       {g.assistenza_excluded && (
         <div className="rounded-md border-l-4 border-violet-300 bg-violet-50 px-3.5 py-2.5 text-xs text-violet-900">
-          <b>Assistenza esclusa dai totali del progetto:</b> {fmtDays(g.assistenza_excluded.days)} gg spese
+          <b>{g.assistenza_excluded.included ? "Assistenza inclusa nei totali del progetto:" : "Assistenza esclusa dai totali del progetto:"}</b>{" "}
+          {fmtDays(g.assistenza_excluded.days)} gg spese
           {g.assistenza_excluded.revenue || g.assistenza_excluded.draft ? (
             <>
               {" "}
@@ -241,8 +242,10 @@ export function GroupDetail({
               {g.assistenza_excluded.draft ? ` + ${fmtEUR(g.assistenza_excluded.draft)} in bozza` : ""}
             </>
           ) : null}{" "}
-          — {g.assistenza_excluded.projects.join(", ")}. Si seguono nel Report Assistenza; le fatture qui sotto restano tutte
-          elencate.
+          — {g.assistenza_excluded.projects.join(", ")}.{" "}
+          {g.assistenza_excluded.included
+            ? "Incluse con il pulsante “Includi ore di assistenza”."
+            : "Si seguono nel Report Assistenza; le fatture qui sotto restano tutte elencate."}
         </div>
       )}
       {sforamento && (

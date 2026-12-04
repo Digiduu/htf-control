@@ -168,6 +168,10 @@ for (const b of bucketList) {
   if (b.mixed) for (const m of b.members) if (isAssistenza(m)) assProj.add(m.id);
 }
 const assDays = bucketList.map(() => 0);
+// Dettaglio per mese e per persona: serve al pulsante "Includi ore di
+// assistenza" della pagina, che le rimette nei totali.
+const assMonthly = bucketList.map(() => ({}));
+const assByRes = bucketList.map(() => ({}));
 const CANONE = /canone|assistenza/i;
 const canoneByMove = new Map();
 for (const l of optional("invoice_lines.json")?.records || []) {
@@ -287,7 +291,11 @@ if (BY_ORDER) {
     const pid = r.project_id?.[0];
     if (assProj.has(pid)) {
       const j = projGroup.get(pid);
-      if (j != null) assDays[j] += r["unit_amount:sum"] / 8;
+      if (j != null) {
+        assDays[j] += r["unit_amount:sum"] / 8;
+        const month = r["date:month"][0].slice(0, 7);
+        assMonthly[j][month] = round((assMonthly[j][month] || 0) + r["unit_amount:sum"] / 8);
+      }
       continue;
     }
     const i = targetGroup(pid, r.task_id?.[0]);
@@ -297,7 +305,15 @@ if (BY_ORDER) {
     orderMonthly[i][month] = (orderMonthly[i][month] || 0) + r["unit_amount:sum"] / 8;
   }
   for (const r of tsTaskEmployee) {
-    if (assProj.has(r.project_id?.[0])) continue;
+    if (assProj.has(r.project_id?.[0])) {
+      const j = projGroup.get(r.project_id[0]);
+      if (j != null && r.employee_id) {
+        const month = r["date:month"][0].slice(0, 7);
+        const res = (assByRes[j][r.employee_id[1]] ||= {});
+        res[month] = round((res[month] || 0) + r["unit_amount:sum"] / 8);
+      }
+      continue;
+    }
     const i = targetGroup(r.project_id?.[0], r.task_id?.[0]);
     const month = r["date:month"][0].slice(0, 7);
     if (i == null || !r.employee_id) continue;
@@ -533,7 +549,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       overdue_count: overdue.length,
       monthlyDays,
       assistenza_excluded: bucketList[bi].mixed
-        ? { projects: members.filter((m) => assProj.has(m.id)).map((m) => m.name), days: round(assDays[bi]), revenue: assRev, draft: assDraft }
+        ? { projects: members.filter((m) => assProj.has(m.id)).map((m) => m.name), days: round(assDays[bi]), revenue: assRev, draft: assDraft, monthly: assMonthly[bi], by_resource: assByRes[bi] }
         : null,
       omaggio_days: notaDays("Omaggio"),
       sospese_days: notaDays("Sospese"),
