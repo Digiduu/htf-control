@@ -59,6 +59,8 @@ export interface Doc {
   location: string;
   date?: string | null;
   note?: string | null;
+  // Link al file su SharePoint (documenti trovati dal 04/12/2026)
+  url?: string | null;
 }
 
 export interface Group {

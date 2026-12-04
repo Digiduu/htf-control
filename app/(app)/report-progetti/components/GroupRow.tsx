@@ -800,7 +800,15 @@ function DocSection({ title, docs, emptyIcon, index }: { title: string; docs: Do
         <div className="divide-y divide-gray-100">
           {docs.map((d, i) => (
             <div key={i} className="py-1.5">
-              <div className="text-xs font-semibold text-gray-900">{d.name}</div>
+              <div className="text-xs font-semibold text-gray-900">
+                {d.url ? (
+                  <a href={d.url} target="_blank" rel="noopener noreferrer" className="hover:text-violet-700 hover:underline">
+                    {d.name} ↗
+                  </a>
+                ) : (
+                  d.name
+                )}
+              </div>
               <div className="text-[11px] text-gray-500">
                 {d.location}
                 {d.date ? ` · ${fmtDate(d.date)}` : ""}

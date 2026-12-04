@@ -20,7 +20,7 @@ const SHARED_METHOD_NOTES: string[] = [
 // fasi di lavoro, fatture, pianificazione) sono stati risincronizzati dal
 // vivo da Odoo il 06/10/2026 tramite sessione Claude + MCP.
 const KNOWN_LIMITS: string[] = [
-  'Documenti SAL/Certificato: la ricerca su SharePoint NON è stata rifatta in questo aggiornamento (richiederebbe centinaia di ricerche manuali una per cliente) — i documenti mostrati sono ripresi così come trovati nella generazione del 04/09/2026. Per i progetti nuovi dopo quella data non è ancora disponibile nessun documento.',
+  'Documenti SAL/Certificato: dal 04/12/2026 a ogni aggiornamento si cercano su SharePoint i file con "SAL" nel nome e i certificati Digiduu (modello "regolarmente eseguiti in conformità al Contratto"), abbinati alla scheda per nome cliente, codice DD o sito del cliente. Un documento salvato con un nome diverso, o solo in un OneDrive personale senza il nome del cliente, non viene trovato: in quel caso l’alert "SAL/Certificato assente" può essere falso.',
   "Nessuna sincronizzazione automatica (notturna) da Odoo/Microsoft Graph: l'aggiornamento di oggi è stato fatto manualmente in sessione; un futuro aggiornamento richiederà di ripetere lo stesso procedimento finché non verrà costruita un'automazione.",
 ];
 

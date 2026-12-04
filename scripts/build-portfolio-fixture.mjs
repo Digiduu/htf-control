@@ -35,7 +35,10 @@
 //   corrente finiscono solo in planning_past: giornate da fare, pianificazione
 //   futura e plan_days non cambiano.
 // - Ore mensili e giornate Omaggio/Sospese: account.analytic.line, ore/8.
-// - Documenti SAL/Certificato: non vengono da Odoo, ripresi per id gruppo
+// - Documenti SAL/Certificato: dal 04/12/2026 cercati su SharePoint a ogni
+//   aggiornamento (sharepoint_docs.json, vedi il blocco "Documenti SAL /
+//   Certificato da SharePoint" più sotto) e aggiunti a quelli già presenti;
+//   senza quel file restano solo quelli ripresi per id gruppo
 //   dall'ultima generazione esistente.
 //
 // File attesi in <raw>: projects.json, analytic.json, projects_so.json,
@@ -652,6 +655,99 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       so_lines: soLineRecs ? ownSoIds.flatMap((id) => soLinesByOrder.get(id) || []) : null,
     },
   });
+}
+
+// --- Documenti SAL / Certificato da SharePoint (dal 04/12/2026) ------------
+// sharepoint_docs.json (facoltativo) = risultati di due ricerche fatte a ogni
+// aggiornamento con il connettore Microsoft 365 (sharepoint_search, tutte le
+// pagine), salvati come { docs: [{ kind: "sal"|"certificato", name, url, date }] }:
+// - SAL:         query  filename:SAL
+// - Certificato: query  "regolarmente eseguiti in conformità al Contratto"
+//   (frase del modello Digiduu di certificato)
+// Abbinamento a una scheda, in quest'ordine: nome cliente nel nome del file,
+// codice DDxxxxx nel nome/percorso, nome del sito SharePoint del cliente.
+// Esclusi: modelli, appunti OneNote, offerte, file più vecchi del 2025, file
+// in OneDrive personali senza il nome del cliente nel nome. I documenti già
+// presenti nella generazione precedente restano (non si perdono quelli
+// abbinati a mano); per scheda si tengono al massimo i 5 più recenti per tipo.
+const spDocs = optional("sharepoint_docs.json")?.docs || null;
+if (spDocs) {
+  const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const STOP = new Set(["srl", "spa", "sas", "snc", "s", "r", "l", "group", "gruppo", "italia", "service", "servizi", "sistemi", "engineering", "impianti", "consulting", "solutions", "automation", "societa", "benefit", "machine", "care", "unipersonale", "serramenti", "pavimenti", "legno", "holding", "international", "cooperativa", "sociale", "giocattoli", "soluzioni", "pietra", "trasporti", "digital", "system", "officine", "termoidraulica", "roberto", "per", "and", "the", "di", "del", "della", "digiduu", "oriens", "htf", "progetto", "progetti"]);
+  const clientKeys = (partner) => {
+    const words = norm((partner || "").split(",")[0]).split(" ").filter(Boolean);
+    const keys = new Set(words.filter((w) => w.length >= 3 && !STOP.has(w)));
+    const LEGAL = ["srl", "spa", "sas", "snc", "s", "r", "l", "unipersonale"];
+    const core = words.filter((w) => !LEGAL.includes(w));
+    const joined = (core.every((w) => w.length === 1) || core.length <= 3 && core.some((w) => w.length === 1) ? core : core.slice(0, 2)).join("");
+    if (joined.length >= 3 && !STOP.has(core[0])) keys.add(joined);
+    return [...keys];
+  };
+  const codesOf = (s) => {
+    const out = new Set();
+    for (const m of (s || "").matchAll(/DD ?(\d{5}|\d{3})(?!\d)/gi)) out.add("DD" + (m[1].length === 3 ? "10" + m[1] : m[1]));
+    return out;
+  };
+  const all = groups.map(({ group: g }) => ({
+    g,
+    keys: clientKeys(g.partner),
+    codes: new Set([...codesOf(g.name), ...g.sale_orders.flatMap((s) => [...codesOf(s.name)])]),
+  }));
+  const fileWords = (name) => norm(name.replace(/\.[a-z0-9]+$/i, "")).split(" ");
+  const hasKey = (words, keys) => keys.some((k) => words.some((w) => w === k || (k.length >= 5 && w.startsWith(k))));
+  const found = new Map(); // group id -> { sal: [], certificato: [] }
+  for (const d of spDocs) {
+    const url = decodeURI(d.url || "");
+    if (!d.date || d.date < "2025-01-01") continue;
+    if (/modell|template|nonusare|DD00000/i.test(d.name + " " + url)) continue;
+    if (/\.one$|\/SiteAssets\//i.test(url)) continue;
+    if (/\/Offerte\//i.test(url) && !/\/SAL\//i.test(url)) continue;
+    const personal = /-my\.sharepoint\.com\/personal\//i.test(url);
+    const site = (url.match(/\/sites\/([^/]+)/i) || [])[1] || "";
+    const siteKey = norm(site).replace(/ /g, "").replace(/digiduu/g, "").replace(/^team/, "");
+    const words = fileWords(d.name);
+    const docCodes = codesOf(d.name + " " + url);
+    let hit = all.filter((x) => hasKey(words, x.keys));
+    if (!hit.length) hit = all.filter((x) => [...docCodes].some((c) => x.codes.has(c)));
+    if (!hit.length && !personal && siteKey.length >= 3) hit = all.filter((x) => x.keys.some((k) => siteKey === k || siteKey.startsWith(k)));
+    if (!hit.length) continue;
+    // Dentro lo stesso cliente, se il codice indica una scheda precisa si usa quella
+    const byCode = hit.filter((x) => [...docCodes].some((c) => x.codes.has(c)));
+    if (byCode.length) hit = byCode;
+    const parts = url.split("/");
+    const folders = personal
+      ? "OneDrive"
+      : `SharePoint · sito ${site} / ${parts.slice(parts.findIndex((p) => /^sites$/i.test(p)) + 2, -1).filter((p) => !/^Documenti condivisi$|^Shared Documents$/i.test(p)).join(" / ")}`;
+    const doc = { name: d.name, location: folders.replace(/ \/ $/, ""), date: d.date, url: d.url };
+    for (const x of hit) {
+      const e = found.get(x.g.id) || { sal: [], certificato: [] };
+      e[d.kind === "certificato" ? "certificato" : "sal"].push(doc);
+      found.set(x.g.id, e);
+    }
+  }
+  const merge = (prev, add) => {
+    const seen = new Set();
+    return [...add, ...prev]
+      .filter((d) => {
+        const k = `${d.name}|${d.location}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
+      .slice(0, 5);
+  };
+  let nSal = 0;
+  let nCert = 0;
+  for (const { group: g } of groups) {
+    const e = found.get(g.id);
+    if (!e) continue;
+    g.sal_docs = merge(g.sal_docs, e.sal);
+    g.cert_docs = merge(g.cert_docs, e.certificato);
+    nSal += e.sal.length ? 1 : 0;
+    nCert += e.certificato.length ? 1 : 0;
+  }
+  console.log(`ℹ SharePoint: SAL trovati per ${nSal} schede, certificati per ${nCert} schede`);
 }
 
 // Raggruppa per Project Leader (stessa forma delle generazioni precedenti)

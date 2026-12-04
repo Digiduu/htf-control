@@ -106,6 +106,7 @@ export async function fetchVisibleGroups(supabase: SupabaseClient, onlyGroupId?:
       location: string;
       doc_date: string | null;
       note: string | null;
+      url?: string | null;
     }[];
 
     const group = {
@@ -174,8 +175,8 @@ export async function fetchVisibleGroups(supabase: SupabaseClient, onlyGroupId?:
       ).map((m) => ({ name: m.name, deadline: m.deadline, is_reached: m.is_reached, reached_date: m.reached_date, source: m.source })),
       task_stages: ((stageByGroup.get(g.id) || []) as unknown as { stage: string; count: number }[]).map((s) => ({ stage: s.stage, count: s.count })),
       task_total: g.task_total,
-      sal_docs: docs.filter((d) => d.kind === "sal").map((d) => ({ name: d.name, location: d.location, date: d.doc_date, note: d.note })),
-      cert_docs: docs.filter((d) => d.kind === "certificato").map((d) => ({ name: d.name, location: d.location, date: d.doc_date, note: d.note })),
+      sal_docs: docs.filter((d) => d.kind === "sal").map((d) => ({ name: d.name, location: d.location, date: d.doc_date, note: d.note, url: d.url ?? null })),
+      cert_docs: docs.filter((d) => d.kind === "certificato").map((d) => ({ name: d.name, location: d.location, date: d.doc_date, note: d.note, url: d.url ?? null })),
       overdue_total: g.overdue_total,
       overdue_count: g.overdue_count,
       omaggio_days: g.omaggio_days,

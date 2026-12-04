@@ -47,6 +47,25 @@ const navItems = [
     ),
   },
   {
+    href: "/portfolio-progetti-digiduu/nuovo",
+    label: "Portfolio Progetti (nuovo)",
+    // Nuova pagina unica (filtri per Project Leader e cliente), stessi dati e
+    // stessa RLS di "Portfolio Progetti Digiduu".
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        className="h-4 w-4"
+        aria-hidden="true"
+      >
+        <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
+        <path d="M7.5 15.5l3-3 2.5 2 3.5-4.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  {
     href: "/report-progetti-oriens",
     label: "Report Progetti Oriens",
     // Stesso principio di "Sintesi Pipeline": riservata a chi ha visibilità
@@ -180,7 +199,7 @@ export default function Sidebar({
   const allowedHrefsByModuleAccess: Record<ModuleAccess, string[] | null> = {
     all: null, // null = nessuna restrizione
     pipeline_commerciale_only: ["/pipeline-commerciale"],
-    digiduu: ["/pipeline-commerciale", "/portfolio-progetti-digiduu"],
+    digiduu: ["/pipeline-commerciale", "/portfolio-progetti-digiduu", "/portfolio-progetti-digiduu/nuovo"],
     oriens: ["/pipeline-commerciale", "/report-progetti-oriens"],
     // Solo le voci in anteprima concesse per email (Report Assistenza)
     report_assistenza_only: [],
@@ -265,7 +284,9 @@ export default function Sidebar({
       </div>
       <nav className="flex-1 space-y-1 px-2 py-4">
         {visibleNavItems.map((item) => {
-          const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          // La voce più specifica vince (es. /portfolio-progetti-digiduu/nuovo)
+          const matches = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+          const isActive = matches(item.href) && !visibleNavItems.some((o) => o.href.length > item.href.length && o.href.startsWith(`${item.href}/`) && matches(o.href));
           return (
             <Link
               key={item.href}

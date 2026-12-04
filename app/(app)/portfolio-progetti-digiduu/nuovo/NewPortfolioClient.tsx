@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Fragment } from "react";
 import type { Group } from "../lib/types";
 import type { SoLineDetail } from "../../report-progetti/lib/types";
@@ -120,8 +120,9 @@ export default function NewPortfolioClient({
   todayISO: string;
   analysisNoteByGroupId: Record<number, string>;
 }) {
-  const [pl, setPl] = useState(initialPl);
-  const [client, setClient] = useState("");
+  // Più Project Leader e più clienti insieme; lista vuota = tutti
+  const [pls, setPls] = useState<string[]>(initialPl ? [initialPl] : []);
+  const [clients, setClients] = useState<string[]>([]);
   const [showActive, setShowActive] = useState(true);
   const [showCompleted, setShowCompleted] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -143,26 +144,26 @@ export default function NewPortfolioClient({
   const scoped = useMemo(
     () =>
       base.filter((r) => {
-        if (pl) {
-          if (r.plName !== pl) return false;
+        if (pls.length) {
+          if (!pls.includes(r.plName)) return false;
         } else if (!withAssistenza && isAssistenzaPl(r.plName)) return false;
         return stageOk(r.group);
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [base, pl, withAssistenza, showActive, showCompleted, showArchived]
+    [base, pls, withAssistenza, showActive, showCompleted, showArchived]
   );
 
   const clientOptions = useMemo(
     () => [...new Set(scoped.map((r) => clientNameOf(r.group.partner) || "—"))].sort((a, b) => a.localeCompare(b, "it")),
     [scoped]
   );
-  const activeClient = client && clientOptions.includes(client) ? client : "";
+  const activeClients = useMemo(() => clients.filter((c) => clientOptions.includes(c)), [clients, clientOptions]);
 
   // Con "Con ore assistenza" si rimettono nelle schede ore e canoni dei
   // progetti di assistenza agganciati; i canoni no se lo stesso ordine è già
   // contato in una scheda di assistenza mostrata (evita il doppio conteggio).
   const visible = useMemo(() => {
-    const list = scoped.filter((r) => !activeClient || (clientNameOf(r.group.partner) || "—") === activeClient);
+    const list = scoped.filter((r) => !activeClients.length || activeClients.includes(clientNameOf(r.group.partner) || "—"));
     if (!withAssistenza) return list;
     const assOrders = new Set(list.filter((r) => isAssistenzaPl(r.plName)).flatMap((r) => r.group.sale_orders.map((s) => s.name)));
     return list.map((r) => {
@@ -188,7 +189,7 @@ export default function NewPortfolioClient({
         },
       };
     });
-  }, [scoped, activeClient, withAssistenza]);
+  }, [scoped, activeClients, withAssistenza]);
 
   const enriched = useMemo(
     () =>
@@ -220,7 +221,7 @@ export default function NewPortfolioClient({
   }, [visible, enriched]);
 
   const counts = useMemo(() => {
-    const inPl = base.filter((r) => (pl ? r.plName === pl : withAssistenza || !isAssistenzaPl(r.plName)));
+    const inPl = base.filter((r) => (pls.length ? pls.includes(r.plName) : withAssistenza || !isAssistenzaPl(r.plName)));
     return {
       active: inPl.filter((r) => r.group.active && r.group.stage !== "Completato").length,
       completed: inPl.filter((r) => r.group.active && r.group.stage === "Completato").length,
@@ -228,7 +229,7 @@ export default function NewPortfolioClient({
       assistenza: base.filter((r) => isAssistenzaPl(r.plName) && stageOk(r.group)).length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, pl, withAssistenza, showActive, showCompleted, showArchived]);
+  }, [base, pls, withAssistenza, showActive, showCompleted, showArchived]);
 
   const toggleOpen = (id: number, forceOpen = false) =>
     setOpen((prev) => {
@@ -260,25 +261,23 @@ export default function NewPortfolioClient({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canPickAnyPl ? (
-              <HeaderSelect label="Project Leader" value={pl} onChange={(v) => setPl(v)}>
-                <option value="">Tutti i Project Leader</option>
-                {plOptions.map(([name, n]) => (
-                  <option key={name} value={name}>
-                    {name} ({n}){isAssistenzaPl(name) ? " · assistenza" : ""}
-                  </option>
-                ))}
-              </HeaderSelect>
+              <MultiSelect
+                label="Project Leader"
+                allLabel="Tutti i Project Leader"
+                options={plOptions.map(([name, n]) => ({ value: name, label: `${name} (${n})${isAssistenzaPl(name) ? " · assistenza" : ""}` }))}
+                selected={pls}
+                onChange={setPls}
+              />
             ) : (
-              <span className="rounded-xl bg-white/15 px-3 py-2 text-sm font-semibold">{pl || "Il mio portfolio"}</span>
+              <span className="rounded-xl bg-white/15 px-3 py-2 text-sm font-semibold">{pls[0] || "Il mio portfolio"}</span>
             )}
-            <HeaderSelect label="Cliente" value={activeClient} onChange={setClient}>
-              <option value="">Tutti i clienti ({clientOptions.length})</option>
-              {clientOptions.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </HeaderSelect>
+            <MultiSelect
+              label="Cliente"
+              allLabel={`Tutti i clienti (${clientOptions.length})`}
+              options={clientOptions.map((c) => ({ value: c, label: c }))}
+              selected={activeClients}
+              onChange={setClients}
+            />
           </div>
         </div>
       </header>
@@ -746,18 +745,76 @@ function AlertsBox({ g, todayISO, note }: { g: Group; todayISO: string; note?: s
   );
 }
 
-function HeaderSelect({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode }) {
+// Menu a tendina con caselle: si possono scegliere più voci; nessuna = tutte.
+function MultiSelect({
+  label,
+  allLabel,
+  options,
+  selected,
+  onChange,
+}: {
+  label: string;
+  allLabel: string;
+  options: { value: string; label: string }[];
+  selected: string[];
+  onChange: (v: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+  const toggle = (v: string) => onChange(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v]);
+  const summary = !selected.length ? allLabel : selected.length === 1 ? selected[0] : `${selected.length} selezionati`;
+  const shown = options.filter((o) => !query || o.label.toLowerCase().includes(query.toLowerCase()));
   return (
-    <label className="flex flex-col gap-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-pink-100">
+    <div ref={ref} className="relative flex flex-col gap-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-pink-100">
       {label}
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="max-w-[260px] rounded-xl border-0 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-violet-900 shadow-sm"
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-[260px] items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-left text-sm font-semibold normal-case tracking-normal text-violet-900 shadow-sm"
       >
-        {children}
-      </select>
-    </label>
+        <span className="truncate">{summary}</span>
+        <span className="text-xs text-violet-400">{open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full z-30 mt-1 w-[300px] rounded-xl border border-violet-100 bg-white p-2 text-sm font-medium normal-case tracking-normal text-[#1d1430] shadow-xl">
+          {options.length > 8 && (
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cerca…"
+              className="mb-2 w-full rounded-lg border border-violet-200 px-2.5 py-1.5 text-sm outline-none focus:border-pink-400"
+            />
+          )}
+          <div className="flex items-center justify-between px-1 pb-1.5 text-xs">
+            <span className="text-[#80779a]">{selected.length ? `${selected.length} selezionati` : "nessuna scelta = tutti"}</span>
+            {selected.length > 0 && (
+              <button type="button" onClick={() => onChange([])} className="font-semibold text-pink-600 hover:underline">
+                Azzera
+              </button>
+            )}
+          </div>
+          <div className="max-h-72 overflow-auto">
+            {shown.map((o) => (
+              <label key={o.value} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-pink-50">
+                <input type="checkbox" checked={selected.includes(o.value)} onChange={() => toggle(o.value)} className="h-4 w-4 accent-fuchsia-600" />
+                <span className="truncate">{o.label}</span>
+              </label>
+            ))}
+            {!shown.length && <div className="px-2 py-2 text-xs text-[#80779a]">Nessun risultato</div>}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
