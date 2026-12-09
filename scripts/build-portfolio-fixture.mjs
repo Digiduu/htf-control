@@ -299,11 +299,24 @@ bucketList.forEach((b, i) => {
 });
 // Gruppo a cui va un'ora o un turno: quello dell'ordine di vendita indicato
 // (voce d'ordine del task, o del turno di Planning); se manca, il progetto.
-const targetGroup = (projectId, taskId) => targetGroupBySo(projectId, taskId ? taskOrder.get(taskId) : undefined);
-const targetGroupBySo = (projectId, so) => {
+// Ordine condiviso da più schede di progetto (es. Brombal DD10013: la vecchia
+// "Affiancamento Digital" e, dal 01/12/2026, "Affiancamento alla crescita"):
+// un'ora, un turno o una fattura a importo fisso che non appartiene già a una
+// di quelle schede va alla scheda di progetto in corso a quella data (l'ultima
+// iniziata entro la data; prima di tutte, la più vecchia).
+const groupStart = bucketList.map((b) => b.members.map((m) => m.date_start).filter(Boolean).sort()[0] || "0000-00-00");
+const pickByDate = (list, date) => {
+  const proj = list.filter((i) => !bucketList[i].members.every(isAssistenza));
+  const cand = (proj.length ? proj : list).slice().sort((a, b) => groupStart[a].localeCompare(groupStart[b]));
+  let pick = cand[0];
+  if (date) for (const i of cand) if (groupStart[i] <= date) pick = i;
+  return pick;
+};
+const targetGroup = (projectId, taskId, date) => targetGroupBySo(projectId, taskId ? taskOrder.get(taskId) : undefined, date);
+const targetGroupBySo = (projectId, so, date) => {
   const own = projGroup.get(projectId);
   const owners = so ? orderGroups.get(so) : undefined;
-  if (owners?.length) return owners.includes(own) ? own : owners[0];
+  if (owners?.length) return owners.includes(own) ? own : owners.length === 1 ? owners[0] : pickByDate(owners, date);
   return own;
 };
 // Turni di Planning per gruppo: con BY_ORDER seguono la voce d'ordine del
@@ -312,7 +325,7 @@ const slotsByGroup = bucketList.map(() => []);
 for (const s of slots) {
   const pid = s.project_id?.[0];
   if (assProj.has(pid)) continue;
-  const i = BY_ORDER ? targetGroupBySo(pid, s.sale_line_id ? lineOrder.get(s.sale_line_id[0]) : undefined) : projGroup.get(pid);
+  const i = BY_ORDER ? targetGroupBySo(pid, s.sale_line_id ? lineOrder.get(s.sale_line_id[0]) : undefined, s.start_datetime ? new Date(Date.parse(s.start_datetime.replace(" ", "T") + "Z") + 2 * 3600e3).toISOString().slice(0, 10) : null) : projGroup.get(pid);
   if (i != null) slotsByGroup[i].push(s);
 }
 // piano_consuntivi.json (facoltativo): x_piano_fatturazione_d
@@ -355,7 +368,7 @@ if (BY_ORDER) {
       }
       continue;
     }
-    const i = targetGroup(pid, r.task_id?.[0]);
+    const i = targetGroup(pid, r.task_id?.[0], r["date:month"][0]);
     if (i == null) continue;
     if (i !== projGroup.get(pid)) movedHours += r["unit_amount:sum"];
     const month = r["date:month"][0].slice(0, 7);
@@ -371,7 +384,7 @@ if (BY_ORDER) {
       }
       continue;
     }
-    const i = targetGroup(r.project_id?.[0], r.task_id?.[0]);
+    const i = targetGroup(r.project_id?.[0], r.task_id?.[0], r["date:month"][0]);
     const month = r["date:month"][0].slice(0, 7);
     if (i == null || !r.employee_id) continue;
     const res = (orderSpentByRes[i][r.employee_id[1]] ||= {});
@@ -397,6 +410,32 @@ for (const [so, list] of orderGroups) {
   if (a != null) soAssOwner.set(so, a);
 }
 const ownsSo = (bi, so) => !soOwner.has(so) || soOwner.get(so) === bi;
+// Ordine condiviso da più schede di PROGETTO (es. Brombal DD10013 su
+// "Affiancamento Digital" e, dal 12/2026, "Affiancamento alla crescita"):
+// la parte non-canone di ogni fattura si divide tra quelle schede in
+// proporzione alle ore che la fattura ha fatturato da ciascuna
+// (account.analytic.line.timesheet_invoice_id). Le fatture senza ore
+// collegate (importi fissi) restano alla scheda proprietaria.
+// ts_invoice.json (facoltativo): aggregate account.analytic.line
+// [timesheet_invoice_id != false, so_line.order_id in <ordini del portfolio>]
+// per timesheet_invoice_id, project_id, somma unit_amount.
+const tsHoursByMove = new Map(); // move id -> Map(group index -> ore)
+for (const g of optional("ts_invoice.json")?.groups || []) {
+  const mv = g.timesheet_invoice_id?.[0];
+  const gi = projGroup.get(g.project_id?.[0]);
+  if (!mv || gi == null || assProj.has(g.project_id?.[0])) continue;
+  const byG = tsHoursByMove.get(mv) || new Map();
+  byG.set(gi, (byG.get(gi) || 0) + (g["unit_amount:sum"] || 0));
+  tsHoursByMove.set(mv, byG);
+}
+const projShareOf = (bi, so, moveId) => {
+  const list = (orderGroups.get(so) || []).filter((i) => !isAssGroup(bucketList[i]));
+  if (list.length < 2) return ownsSo(bi, so) ? 1 : 0;
+  const byG = tsHoursByMove.get(moveId);
+  const tot = byG ? list.reduce((a, i) => a + (byG.get(i) || 0), 0) : 0;
+  if (!tot) return pickByDate(list, moves.get(moveId)?.invoice_date || null) === bi ? 1 : 0;
+  return (byG.get(bi) || 0) / tot;
+};
 
 const groups = [];
 for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
@@ -434,8 +473,11 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       const proj = (m.amount_untaxed || 0) - can;
       const owner = ownsSo(bi, so);
       const canHere = assGroup && (!soAssOwner.has(so) || soAssOwner.get(so) === bi);
-      const share = (owner ? proj : 0) + (canHere ? can : 0);
-      if (!owner && !share) continue; // fattura di un ordine che appartiene a un'altra scheda
+      const projPart = assGroup ? (owner ? proj : 0) : proj * projShareOf(bi, so, id);
+      const share = projPart + (canHere ? can : 0);
+      // Elencata solo nella scheda a cui spetta (o, con quota zero, in quella che
+      // ne segnala il canone escluso)
+      if (!share && !(owner && !assGroup && can)) continue;
       shareOf.set(id, round(share, 2));
       if (owner && !assGroup && can) canoneOut.set(id, round(can, 2));
     }
