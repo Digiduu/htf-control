@@ -1,10 +1,9 @@
-import { Figtree } from "next/font/google";
 import { requireModuleAccess } from "../../lib/auth/dal";
 import { createClient } from "../../lib/supabase/server";
 import { fetchVisibleGroups } from "./lib/data";
+import { figtree } from "../../lib/fonts";
 import NewPortfolioClient, { type PortfolioRow } from "./components/NewPortfolioClient";
 
-const figtree = Figtree({ subsets: ["latin"], weight: ["400", "500", "600", "700"] });
 
 // Portfolio Progetti Digiduu (dal 04/12/2026): una sola pagina con filtro per
 // Project Leader e cliente. Stessi dati e stessa sicurezza della pagina

@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Fragment } from "react";
 import type { Group } from "../lib/types";
-import type { SoLineDetail } from "../../report-progetti/lib/types";
+import type { SoDetail } from "../../report-progetti/lib/types";
 import {
   buildMonthlyCalendarForGroup,
+  computeYearScopedMetrics,
   clientNameOf,
   daysBarInfo,
   fmtDate,
@@ -107,6 +108,95 @@ function metricsOf(g: Group, todayISO: string): Metrics {
   };
 }
 
+type Row = PortfolioRow & { extended?: boolean };
+
+// Valori della scheda estesi a tutti gli ordini collegati (dati dal
+// 10/12/2026). Le schede di assistenza (PL Debora) restano come sono.
+function extendRow(r: PortfolioRow): Row {
+  const det = r.group.so_lines;
+  const ext = det && !Array.isArray(det) ? det.ext : undefined;
+  if (!ext || isAssistenzaPl(r.plName)) return r;
+  const g = r.group;
+  const val = (i: Group["invoices"][number]) => (i.share ?? i.amount) * (i.is_credit_note ? -1 : 1);
+  const posted = ext.invoices.filter((i) => i.state === "posted");
+  const drafts = ext.invoices.filter((i) => i.state === "draft");
+  const act = posted.reduce((a, i) => a + val(i), 0);
+  const draft = drafts.reduce((a, i) => a + val(i), 0);
+  let monthly = r.monthlyDays;
+  let other = 0;
+  for (const byM of Object.values(ext.other_days)) {
+    monthly = addMonths(monthly, byM);
+    other += Object.values(byM).reduce((a, d) => a + d, 0);
+  }
+  const sumAmt = (list: Group["invoices"]) => list.reduce((a, i) => a + (i.is_credit_note ? -i.amount : i.amount), 0);
+  const overdue = ext.invoices.filter((i) => i.is_overdue);
+  return {
+    ...r,
+    extended: true,
+    monthlyDays: monthly,
+    group: {
+      ...g,
+      invoices: ext.invoices,
+      invoiced_total: sumAmt(posted),
+      draft_total: sumAmt(drafts),
+      paid_total: sumAmt(posted.filter((i) => i.is_credit_note || ["paid", "in_payment"].includes(i.payment_state))),
+      overdue_total: overdue.reduce((a, i) => a + i.amount, 0),
+      overdue_count: overdue.length,
+      act_rev: act,
+      draft_rev: draft,
+      act_days: g.act_days + other,
+      prop_price: ext.prop_price || g.prop_price,
+      prop_days: ext.prop_days || g.prop_days,
+      fc_rev: act + draft + (g.fc_consuntivi || 0),
+    },
+  };
+}
+
+// Quanto contato due volte sommando le schede visibili: fatture uguali in più
+// schede estese, giornate di altri progetti già contate (nella loro scheda o
+// in un'altra scheda estesa), ordini la cui baseline è in più schede.
+function duplicatesOf(rows: Row[], year: number | null) {
+  const y = year ? String(year) : null;
+  const out = { posted: 0, draft: 0, days: 0, propPrice: 0, propDays: 0 };
+  const shownIds = new Set(rows.flatMap((r) => r.group.ids || [r.group.id]));
+  const seenInv = new Set<number>();
+  const seenDay = new Set<string>();
+  const seenOrder = new Set<number>();
+  for (const r of rows) {
+    if (!r.extended) continue;
+    const det = r.group.so_lines as SoDetail;
+    const ext = det.ext!;
+    for (const i of r.group.invoices) {
+      if (i.id == null) continue;
+      if (seenInv.has(i.id)) {
+        const v = (i.share ?? i.amount) * (i.is_credit_note ? -1 : 1);
+        if (i.state === "posted") out.posted += v;
+        else out.draft += v;
+      } else seenInv.add(i.id);
+    }
+    for (const [pid, byM] of Object.entries(ext.other_days)) {
+      const counted = shownIds.has(Number(pid));
+      for (const [m, d] of Object.entries(byM)) {
+        if (y && !m.startsWith(y)) continue;
+        const k = pid + "|" + m;
+        if (counted || seenDay.has(k)) out.days += d;
+        else seenDay.add(k);
+      }
+    }
+    // baseline: con un anno scelto la scheda la ripartisce in proporzione
+    const f = ext.prop_price ? r.group.prop_price / ext.prop_price : 1;
+    const fd = ext.prop_days ? r.group.prop_days / ext.prop_days : 1;
+    for (const o of det.orders) {
+      if (o.id == null || o.live === false) continue;
+      if (seenOrder.has(o.id)) {
+        out.propPrice += o.baseline * f;
+        out.propDays += o.baseline_days * fd;
+      } else seenOrder.add(o.id);
+    }
+  }
+  return out;
+}
+
 export default function NewPortfolioClient({
   rows,
   canPickAnyPl,
@@ -127,9 +217,14 @@ export default function NewPortfolioClient({
   const [showCompleted, setShowCompleted] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [withAssistenza, setWithAssistenza] = useState(false);
+  // null = intera vita dei progetti; un anno = ore e ricavi di quell'anno
+  const [year, setYear] = useState<number | null>(null);
   const [open, setOpen] = useState<Set<number>>(new Set());
 
-  const base = useMemo(() => rows.filter((r) => !isInternal(r.group)), [rows]);
+  // Ogni scheda (non di assistenza) comprende tutti gli ordini collegati alle
+  // voci d'ordine dei suoi lavori: tutte le loro fatture, la loro baseline e
+  // anche le giornate spese da altri progetti su quelle voci.
+  const base = useMemo(() => rows.filter((r) => !isInternal(r.group)).map(extendRow), [rows]);
 
   const plOptions = useMemo(() => {
     const m = new Map<string, number>();
@@ -191,22 +286,67 @@ export default function NewPortfolioClient({
     });
   }, [scoped, activeClients, withAssistenza]);
 
+  // Anni selezionabili: dall'inizio del progetto più vecchio all'anno in corso
+  const currentYear = Number(todayISO.slice(0, 4));
+  const years = useMemo(() => {
+    const first = base.reduce((min, r) => {
+      const y = r.group.date_start ? Number(r.group.date_start.slice(0, 4)) : currentYear;
+      return Math.min(min, y);
+    }, currentYear);
+    const out: number[] = [];
+    for (let y = currentYear; y >= Math.max(first, currentYear - 5); y--) out.push(y);
+    return out;
+  }, [base, currentYear]);
+
+  // Con un anno scelto: giornate spese e ricavi actual/bozza esatti di
+  // quell'anno (foglio ore mensile e fatture, con la quota della scheda);
+  // giornate ordinate, baseline e forecast ripartiti in proporzione alle
+  // giornate spese nell'anno (non hanno una data). Restano solo i progetti
+  // con giornate, fatture o pianificazione in quell'anno.
+  const shown = useMemo(() => {
+    if (!year) return visible;
+    const inYear = (d: string | null) => !!d && d.slice(0, 4) === String(year);
+    return visible
+      .map((r) => {
+        const m = computeYearScopedMetrics(r.group, r.monthlyDays, year);
+        const invoices = (r.group.invoices || []).filter((i) => inYear(i.date));
+        return {
+          ...r,
+          group: {
+            ...r.group,
+            prop_days: m.propDays,
+            prop_price: m.propPrice,
+            act_days: m.actDays,
+            act_rev: m.actRev,
+            draft_rev: m.draftRev,
+            plan_days: m.planDays,
+            fc_rev: m.fcRev,
+            invoices,
+          },
+        };
+      })
+      .filter((r) => r.group.act_days > 0.01 || r.group.invoices.length > 0 || r.group.plan_days > 0.01);
+  }, [visible, year]);
+
   const enriched = useMemo(
     () =>
-      visible
+      shown
         .map((r) => ({ ...r, m: metricsOf(r.group, todayISO) }))
         .sort((a, b) => b.m.alertCount - a.m.alertCount || (b.group.fc_rev || 0) - (a.group.fc_rev || 0)),
-    [visible, todayISO]
+    [shown, todayISO]
   );
 
   const totals = useMemo(() => {
-    const s = (f: (g: Group) => number) => visible.reduce((a, r) => a + (f(r.group) || 0), 0);
-    const propDays = s((g) => g.prop_days);
-    const propPrice = s((g) => g.prop_price);
-    const actDays = s((g) => g.act_days);
-    const actRev = s((g) => g.act_rev);
-    const fcRev = s((g) => g.fc_rev);
-    const fcDays = s((g) => g.act_days + g.plan_days);
+    const s = (f: (g: Group) => number) => shown.reduce((a, r) => a + (f(r.group) || 0), 0);
+    // La stessa fattura, giornata o ordine può stare in più schede visibili:
+    // nei KPI in alto conta una volta sola.
+    const dup = duplicatesOf(shown, year);
+    const propDays = s((g) => g.prop_days) - dup.propDays;
+    const propPrice = s((g) => g.prop_price) - dup.propPrice;
+    const actDays = s((g) => g.act_days) - dup.days;
+    const actRev = s((g) => g.act_rev) - dup.posted;
+    const fcRev = s((g) => g.fc_rev) - dup.posted - dup.draft;
+    const fcDays = s((g) => g.act_days + g.plan_days) - dup.days;
     return {
       propDays,
       propPrice,
@@ -218,7 +358,7 @@ export default function NewPortfolioClient({
       sospese: s((g) => g.sospese_days),
       alertProjects: enriched.filter((r) => r.m.alertCount > 0).length,
     };
-  }, [visible, enriched]);
+  }, [shown, enriched, year]);
 
   const counts = useMemo(() => {
     const inPl = base.filter((r) => (pls.length ? pls.includes(r.plName) : withAssistenza || !isAssistenzaPl(r.plName)));
@@ -303,6 +443,28 @@ export default function NewPortfolioClient({
             : "senza i progetti di Debora e senza ore/canoni di assistenza nelle schede"}
         </span>
       </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-bold uppercase tracking-wide text-violet-700">Anno</span>
+        <div className="inline-flex rounded-full border border-violet-200 bg-white p-0.5">
+          {[null, ...years].map((y) => (
+            <button
+              key={y ?? "tutti"}
+              type="button"
+              onClick={() => setYear(y)}
+              aria-pressed={year === y}
+              className={`rounded-full px-3 py-1 text-xs font-bold ${year === y ? "bg-violet-700 text-white" : "text-violet-800 hover:text-pink-700"}`}
+            >
+              {y ?? "Tutti"}
+            </button>
+          ))}
+        </div>
+        {year && (
+          <span className="text-xs text-[#80779a]">
+            Dati del {year}: giornate spese e ricavi actual/bozza esatti; giornate ordinate, baseline e forecast ripartiti in
+            proporzione alle giornate spese nell&apos;anno. Omaggio/sospese restano sull&apos;intera vita.
+          </span>
+        )}
+      </div>
 
       {/* KPI + elenco compatto */}
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -343,7 +505,7 @@ export default function NewPortfolioClient({
           <KpiCard label="Progetti con alert">
             <div className={`text-3xl font-bold tabular-nums ${totals.alertProjects ? "text-rose-600" : "text-emerald-600"}`}>
               {totals.alertProjects}
-              <span className="ml-1 text-base font-semibold text-[#80779a]">su {visible.length}</span>
+              <span className="ml-1 text-base font-semibold text-[#80779a]">su {shown.length}</span>
             </div>
             <div className="text-xs text-[#80779a]">giornate sforate · milestone scadute · SAL/certificato assenti</div>
           </KpiCard>
@@ -352,7 +514,7 @@ export default function NewPortfolioClient({
               {fmtDays(totals.omaggio)} <span className="text-[#80779a]">–</span> {fmtDays(totals.sospese)} <span className="text-base text-[#80779a]">gg</span>
             </div>
             <div className="text-xs text-[#80779a]">
-              {fmtDays(totals.omaggio * 8)} ore omaggio – {fmtDays(totals.sospese * 8)} ore sospese
+              {fmtDays(totals.omaggio * 8)} ore omaggio – <b className="text-[#1d1430]">{fmtDays(totals.sospese * 8)} ore sospese</b>
             </div>
           </KpiCard>
         </div>
@@ -432,6 +594,7 @@ export default function NewPortfolioClient({
             monthlyDays={monthlyDays}
             m={m}
             todayISO={todayISO}
+            year={year}
             note={analysisNoteByGroupId[g.id]}
             open={open.has(g.id)}
             onToggle={() => toggleOpen(g.id)}
@@ -448,6 +611,7 @@ function ProjectCard({
   monthlyDays,
   m,
   todayISO,
+  year,
   note,
   open,
   onToggle,
@@ -457,6 +621,7 @@ function ProjectCard({
   monthlyDays: Record<string, number>;
   m: Metrics;
   todayISO: string;
+  year: number | null;
   note?: string;
   open: boolean;
   onToggle: () => void;
@@ -509,8 +674,8 @@ function ProjectCard({
                     {showRevenue ? "▾ Chiudi dettaglio ricavi" : "▸ Esplodi dettaglio ricavi"}
                   </ExplodeButton>
                 </div>
-                {showMonths && <MonthsStrip g={g} monthlyDays={monthlyDays} todayISO={todayISO} />}
-                {showRevenue && <RevenueByLine g={g} />}
+                {showMonths && <MonthsStrip g={g} monthlyDays={monthlyDays} todayISO={todayISO} year={year} />}
+                {showRevenue && <RevenueByLine g={g} year={year} />}
               </div>
             }
           />
@@ -542,133 +707,176 @@ function RateValue({ value }: { value: number | null }) {
   );
 }
 
-// Dettaglio ricavi per voce d'ordine: fatturato (confermato + bozza) messo in
-// relazione con le giornate a foglio ore registrate su quella voce.
-function RevenueByLine({ g }: { g: Group }) {
-  const [openRow, setOpenRow] = useState<number | null>(null);
-  if (!g.so_lines)
+// Dettaglio ricavi per ordine e voce d'ordine, dal punto di vista del
+// progetto: tutti gli ordini delle voci dei suoi lavori, con le fatture di
+// ogni voce confrontate con le giornate spese dal progetto su quella voce
+// (e da altri progetti sulla stessa voce). Con un anno scelto: fatture e
+// giornate di quell'anno.
+function RevenueByLine({ g, year }: { g: Group; year: number | null }) {
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const raw = g.so_lines;
+  if (!raw)
     return (
       <p className="mt-3 rounded-xl border border-violet-100 bg-white px-4 py-3 text-sm text-[#80779a]">
         Dettaglio per voce d&apos;ordine non ancora disponibile per questi dati: arriva con il prossimo aggiornamento.
       </p>
     );
-  const lines: SoLineDetail[] = g.so_lines;
-  if (!lines.length)
+  // Dati vecchi (solo elenco di voci) o nuovi (ordini + voci con ore per progetto)
+  const detail: SoDetail = Array.isArray(raw)
+    ? { orders: [...new Set(raw.map((l) => l.order || "—"))].map((name) => ({ name, baseline: 0, baseline_days: 0, amount: 0, counted: true })), lines: raw }
+    : raw;
+  if (!detail.lines.length)
     return (
       <p className="mt-3 rounded-xl border border-violet-100 bg-white px-4 py-3 text-sm text-[#80779a]">
-        Nessuna voce d&apos;ordine collegata a questa scheda.
+        Nessuna voce d&apos;ordine collegata ai lavori di questo progetto.
       </p>
     );
-  const tot = lines.reduce(
-    (a, l) => ({ ordered: a.ordered + l.ordered, invoiced: a.invoiced + l.invoiced, draft: a.draft + l.draft, days: a.days + l.days }),
-    { ordered: 0, invoiced: 0, draft: 0, days: 0 }
-  );
+  const y = year ? String(year) : null;
+  const inYear = (d: string | null) => !y || (!!d && d.startsWith(y));
+  const daysIn = (m: Record<string, number> | undefined, fallback: number) =>
+    !y ? fallback : Object.entries(m || {}).reduce((a, [k, v]) => (k.startsWith(y) ? a + v : a), 0);
+  const rows = detail.lines.map((l) => {
+    const inv = l.invoices.filter((i) => inYear(i.date));
+    const invoiced = inv.filter((i) => i.state === "posted").reduce((a, i) => a + i.amount, 0);
+    const draft = inv.filter((i) => i.state === "draft").reduce((a, i) => a + i.amount, 0);
+    // Giornate spese sulla voce da tutti i progetti
+    const all = l.days_here != null ? daysIn(l.all_m, l.days_here + (l.days_other || 0)) : y ? 0 : l.days || 0;
+    return { l, inv, invoiced, draft, all };
+  });
+  const shown = rows.filter((r) => r.invoiced || r.draft || r.all > 0.01 || (!y && r.l.ordered));
   const rate = (rev: number, days: number) => (days > 0.01 ? rev / days : null);
-  const unlinked = g.act_days - tot.days;
+  const sumOf = (list: typeof rows) =>
+    list.reduce((a, r) => ({ ordered: a.ordered + r.l.ordered, invoiced: a.invoiced + r.invoiced, draft: a.draft + r.draft, all: a.all + r.all }), {
+      ordered: 0,
+      invoiced: 0,
+      draft: 0,
+      all: 0,
+    });
+  const tot = sumOf(shown);
+  const num = "whitespace-nowrap px-2 py-1.5 text-right tabular-nums";
   return (
     <div className="mt-3 overflow-x-auto rounded-xl border border-violet-100 bg-white">
-      <table className="w-full min-w-[880px] text-xs">
+      <table className="w-full min-w-[860px] text-xs">
         <thead className="bg-gradient-to-r from-violet-50 to-pink-50 text-[10.5px] uppercase tracking-wide text-[#80779a]">
           <tr>
-            <th className="px-3 py-2 text-left font-semibold">Ordine</th>
-            <th className="px-3 py-2 text-left font-semibold">Voce d&apos;ordine</th>
+            <th className="px-3 py-2 text-left font-semibold">Ordine / voce d&apos;ordine</th>
             <th className="px-2 py-2 text-right font-semibold">Ordinato</th>
             <th className="px-2 py-2 text-right font-semibold">Fatturato</th>
             <th className="px-2 py-2 text-right font-semibold">In bozza</th>
-            <th className="px-2 py-2 text-right font-semibold">Gg sulla voce</th>
-            <th className="px-2 py-2 text-right font-semibold">Ricavo medio</th>
+            <th className="px-2 py-2 text-right font-semibold" title="Giornate a foglio ore spese sulla voce da tutti i progetti">
+              GG spese
+            </th>
+            <th className="px-2 py-2 text-right font-semibold" title="(Fatturato + bozza) ÷ tutte le giornate spese sulla voce">
+              Ricavo medio
+            </th>
             <th className="px-3 py-2 text-left font-semibold">Ultima fattura</th>
           </tr>
         </thead>
         <tbody>
-          {lines.map((l, i) => {
-            const last = l.invoices.length ? l.invoices[l.invoices.length - 1] : null;
-            const isOpen = openRow === i;
-            const clickable = l.invoices.length > 0;
+          {detail.orders.map((o) => {
+            const list = shown.filter((r) => (r.l.order || "—") === o.name);
+            if (!list.length) return null;
+            const t = sumOf(list);
             return (
-              <Fragment key={i}>
-                <tr
-                  onClick={() => clickable && setOpenRow(isOpen ? null : i)}
-                  className={`border-t border-violet-50 ${clickable ? "cursor-pointer hover:bg-pink-50/50" : ""} ${isOpen ? "bg-pink-50/60" : ""}`}
-                >
-                  <td className="whitespace-nowrap px-3 py-1.5 text-[#534a66]">{l.order}</td>
-                  <td className="px-3 py-1.5">
-                    {clickable && <span className="mr-1 text-[#80779a]">{isOpen ? "▾" : "▸"}</span>}
-                    {l.name || "—"}
-                    {l.canone && <span className="ml-1.5 rounded-full bg-violet-100 px-1.5 text-[10px] font-semibold text-violet-700">canone</span>}
+              <Fragment key={o.name}>
+                <tr className="border-t-2 border-violet-100 bg-violet-50/60 font-bold">
+                  <td className="px-3 py-2">
+                    {o.name}
+                    {o.baseline ? <span className="ml-2 font-normal text-[#534a66]">baseline {fmtEUR(o.baseline)}</span> : null}
+                    {o.baseline_days ? <span className="ml-1 font-normal text-[#534a66]">· {fmtDays(o.baseline_days)} gg</span> : null}
                   </td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{fmtEUR(l.ordered)}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-semibold tabular-nums">{fmtEUR(l.invoiced)}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-sky-700">{l.draft ? fmtEUR(l.draft) : "—"}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{l.days ? fmtDays(l.days) : "—"}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">
-                    <RateValue value={rate(l.invoiced + l.draft, l.days)} />
+                  <td className={num}>{fmtEUR(t.ordered)}</td>
+                  <td className={num}>{fmtEUR(t.invoiced)}</td>
+                  <td className={`${num} text-sky-700`}>{t.draft ? fmtEUR(t.draft) : "—"}</td>
+                  <td className={num}>{fmtDays(t.all)}</td>
+                  <td className={num}>
+                    <RateValue value={rate(t.invoiced + t.draft, t.all)} />
                   </td>
-                  <td className="whitespace-nowrap px-3 py-1.5 text-[#534a66]">
-                    {last ? `${last.number || "bozza"} · ${fmtDate(last.date)} · ${fmtEUR(last.amount)}` : "—"}
-                  </td>
+                  <td />
                 </tr>
-                {isOpen && (
-                  <tr className="bg-pink-50/40">
-                    <td />
-                    <td colSpan={7} className="px-3 pb-2">
-                      <div className="flex flex-wrap gap-1.5">
-                        {l.invoices.map((inv, k) => (
-                          <span
-                            key={k}
-                            className={`rounded-full border px-2 py-0.5 tabular-nums ${
-                              inv.state === "draft"
-                                ? "border-sky-200 bg-sky-50 text-sky-700"
-                                : inv.amount < 0
-                                  ? "border-rose-200 bg-rose-50 text-rose-700"
-                                  : "border-violet-200 bg-white text-violet-800"
-                            }`}
-                          >
-                            {inv.number || "bozza"} · {fmtDate(inv.date)} · {fmtEUR(inv.amount)}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                  </tr>
-                )}
+                {list.map((r) => {
+                  const key = `${o.name}|${r.l.name}|${r.l.ordered}`;
+                  const last = r.inv.length ? r.inv[r.inv.length - 1] : null;
+                  const isOpen = openRow === key;
+                  const clickable = r.inv.length > 0;
+                  return (
+                    <Fragment key={key}>
+                      <tr
+                        onClick={() => clickable && setOpenRow(isOpen ? null : key)}
+                        className={`border-t border-violet-50 ${clickable ? "cursor-pointer hover:bg-pink-50/50" : ""} ${isOpen ? "bg-pink-50/60" : ""}`}
+                      >
+                        <td className="py-1.5 pl-6 pr-3">
+                          {clickable && <span className="mr-1 text-[#80779a]">{isOpen ? "▾" : "▸"}</span>}
+                          {r.l.name || "—"}
+                          {r.l.canone && <span className="ml-1.5 rounded-full bg-violet-100 px-1.5 text-[10px] font-semibold text-violet-700">canone</span>}
+                        </td>
+                        <td className={num}>{fmtEUR(r.l.ordered)}</td>
+                        <td className={`${num} font-semibold`}>{fmtEUR(r.invoiced)}</td>
+                        <td className={`${num} text-sky-700`}>{r.draft ? fmtEUR(r.draft) : "—"}</td>
+                        <td className={num}>{r.all > 0.01 ? fmtDays(r.all) : "—"}</td>
+                        <td className={num}>
+                          <RateValue value={rate(r.invoiced + r.draft, r.all)} />
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-1.5 text-[#534a66]">
+                          {last ? `${last.number || "bozza"} · ${fmtDate(last.date)} · ${fmtEUR(last.amount)}` : "—"}
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="bg-pink-50/40">
+                          <td colSpan={7} className="px-6 pb-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {r.inv.map((inv, k) => (
+                                <span
+                                  key={k}
+                                  className={`rounded-full border px-2 py-0.5 tabular-nums ${
+                                    inv.state === "draft"
+                                      ? "border-sky-200 bg-sky-50 text-sky-700"
+                                      : inv.amount < 0
+                                        ? "border-rose-200 bg-rose-50 text-rose-700"
+                                        : "border-violet-200 bg-white text-violet-800"
+                                  }`}
+                                >
+                                  {inv.number || "bozza"} · {fmtDate(inv.date)} · {fmtEUR(inv.amount)}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </Fragment>
             );
           })}
         </tbody>
         <tfoot className="border-t-2 border-violet-200 font-bold">
           <tr>
-            <td className="px-3 py-2" colSpan={2}>
-              Totale voci
-            </td>
-            <td className="px-2 py-2 text-right tabular-nums">{fmtEUR(tot.ordered)}</td>
-            <td className="px-2 py-2 text-right tabular-nums">{fmtEUR(tot.invoiced)}</td>
-            <td className="px-2 py-2 text-right tabular-nums text-sky-700">{tot.draft ? fmtEUR(tot.draft) : "—"}</td>
-            <td className="px-2 py-2 text-right tabular-nums">{fmtDays(tot.days)}</td>
-            <td className="px-2 py-2 text-right tabular-nums">
-              <RateValue value={rate(tot.invoiced + tot.draft, tot.days)} />
+            <td className="px-3 py-2">Totale{y ? ` ${y}` : ""}</td>
+            <td className={num}>{fmtEUR(tot.ordered)}</td>
+            <td className={num}>{fmtEUR(tot.invoiced)}</td>
+            <td className={`${num} text-sky-700`}>{tot.draft ? fmtEUR(tot.draft) : "—"}</td>
+            <td className={num}>{fmtDays(tot.all)}</td>
+            <td className={num}>
+              <RateValue value={rate(tot.invoiced + tot.draft, tot.all)} />
             </td>
             <td />
           </tr>
         </tfoot>
       </table>
       <p className="border-t border-violet-50 px-3 py-2 text-[11px] text-[#80779a]">
-        Ricavo medio = (fatturato + in bozza) ÷ giornate a foglio ore registrate su quella voce d&apos;ordine (ore ÷ 8, su
-        tutti i progetti). Clic su una voce per vedere tutte le sue fatture.
-        {unlinked > 0.5 && (
-          <>
-            {" "}
-            <b className="text-amber-700">{fmtDays(unlinked)} gg spese della scheda non risultano su queste voci</b> (attività
-            senza voce d&apos;ordine o collegate a voci di altri ordini).
-          </>
-        )}
+        Tutti gli ordini collegati alle voci d&apos;ordine dei lavori di questo progetto. GG spese = ore a foglio ore ÷ 8 registrate
+        sulla voce da tutti i progetti; ricavo medio = (fatturato + bozza) ÷ GG spese.
+        Tutti questi ordini entrano nei valori della scheda; nei KPI in alto ogni fattura, giornata e ordine conta una volta sola. Clic su
+        una voce per vedere le sue fatture.
       </p>
     </div>
   );
 }
 
 // Andamento mese per mese del progetto (stesse celle della pagina attuale).
-function MonthsStrip({ g, monthlyDays, todayISO }: { g: Group; monthlyDays: Record<string, number>; todayISO: string }) {
-  const cal = buildMonthlyCalendarForGroup(g, monthlyDays, todayISO);
+function MonthsStrip({ g, monthlyDays, todayISO, year }: { g: Group; monthlyDays: Record<string, number>; todayISO: string; year: number | null }) {
+  const cal = buildMonthlyCalendarForGroup(g, monthlyDays, todayISO, year ? { yearFilter: year } : undefined);
   return (
     <div className="mt-3 overflow-x-auto rounded-xl border border-violet-100 bg-white p-2">
       <div className="flex min-w-max">
@@ -713,7 +921,14 @@ function AlertsBox({ g, todayISO, note }: { g: Group; todayISO: string; note?: s
   if (g.baseline_excluded.length)
     items.push({ tone: "blue", text: `Baseline contata una sola volta: ${g.baseline_excluded.join(", ")} condivide l'ordine con un altro conto del gruppo` });
   if (g.omaggio_days || g.sospese_days)
-    items.push({ tone: "violet", text: `Omaggio – sospese: ${fmtDays(g.omaggio_days)} – ${fmtDays(g.sospese_days)} gg` });
+    items.push({
+      tone: "violet",
+      text: (
+        <>
+          Omaggio – sospese: {fmtDays(g.omaggio_days)} gg ({fmtDays(g.omaggio_days * 8)} ore) – <b>{fmtDays(g.sospese_days)} gg ({fmtDays(g.sospese_days * 8)} ore sospese)</b>
+        </>
+      ),
+    });
 
   if (!items.length)
     return <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-700">✓ Nessun alert su questo progetto</div>;

@@ -146,6 +146,8 @@ export async function fetchVisibleGroups(supabase: SupabaseClient, onlyGroupId?:
           payment_state: string;
           is_credit_note: boolean;
           is_overdue: boolean;
+          share?: number | null;
+          canone_out?: number | null;
         }[]
       ).map((i) => {
         return {
@@ -157,6 +159,8 @@ export async function fetchVisibleGroups(supabase: SupabaseClient, onlyGroupId?:
           payment_state: i.payment_state as Group["invoices"][number]["payment_state"],
           is_credit_note: i.is_credit_note,
           is_overdue: i.is_overdue,
+          share: i.share ?? null,
+          canone_out: i.canone_out ?? null,
         };
       }),
       invoiced_total: g.invoiced_total,

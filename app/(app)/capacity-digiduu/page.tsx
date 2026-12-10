@@ -1,10 +1,9 @@
-import { Figtree } from "next/font/google";
 import { requireCapacityAccess } from "../../lib/auth/dal";
 import { createAdminClient } from "../../lib/supabase/admin";
 import type { CapacityDoc } from "./lib/types";
+import { figtree } from "../../lib/fonts";
 import CapacityClient from "./components/CapacityClient";
 
-const figtree = Figtree({ subsets: ["latin"], weight: ["400", "500", "600", "700"] });
 
 // Modulo in anteprima, visibile solo a chi passa requireCapacityAccess()
 // (lista di email in app/lib/auth/dal.ts, anche utenti non superadmin). La
