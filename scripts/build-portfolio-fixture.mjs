@@ -220,6 +220,7 @@ if (soLineRecs) {
     const posted = inv.filter((i) => i.state === "posted");
     const hours = hoursBySoLine.get(l.id) || 0;
     const row = {
+      _id: l.id,
       order: l.order_id?.[1] || null,
       name: (l.name || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join(" · ").slice(0, 160),
       ordered: round(l.price_subtotal || 0, 2),
@@ -235,6 +236,136 @@ if (soLineRecs) {
     soLinesByOrder.get(key).push(row);
   }
 }
+// Dettaglio ricavi per ordine e voce, dal punto di vista del PROGETTO (dal
+// 10/12/2026): un progetto (es. Arky, Brombal) può comprendere più ordini di
+// vendita, collegati attraverso la voce d'ordine dei suoi lavori. Per ogni
+// scheda: tutti gli ordini delle voci dei suoi lavori (e delle voci su cui ha
+// ore), con baseline, fatture per voce e ore spese dal progetto su ciascuna
+// voce, confrontate con quelle spese da altri progetti sulla stessa voce.
+// ts_so_line_project.json (facoltativo): aggregate account.analytic.line
+// [so_line.order_id in <ordini del portfolio>, project_id != false] per
+// so_line, project_id, date:month, somma unit_amount.
+const lineProjRaw = optional("ts_so_line_project.json")?.groups || null;
+const lineOrderAll = new Map((soLineRecs || []).map((l) => [l.id, l.order_id?.[0]]));
+const hoursByLineProject = new Map(); // line -> project -> { h, m: { YYYY-MM: h } }
+for (const g of lineProjRaw || []) {
+  const line = g.so_line?.[0];
+  const pid = g.project_id?.[0];
+  if (!line || !pid) continue;
+  const byP = hoursByLineProject.get(line) || new Map();
+  const e = byP.get(pid) || { h: 0, m: {} };
+  const h = g["unit_amount:sum"] || 0;
+  const month = (g["date:month"]?.[0] || "").slice(0, 7);
+  e.h += h;
+  if (month) e.m[month] = (e.m[month] || 0) + h;
+  byP.set(pid, e);
+  hoursByLineProject.set(line, byP);
+}
+const stripRow = ({ _id, ...r }) => r;
+const soDetailFor = (ids, soIds, ownSoIds) => {
+  if (!soLineRecs) return null;
+  if (!lineProjRaw) return ownSoIds.flatMap((id) => (soLinesByOrder.get(id) || []).map(stripRow));
+  const idSet = new Set(ids);
+  const orders = [...soIds];
+  const add = (o) => {
+    if (o && !orders.includes(o)) orders.push(o);
+  };
+  for (const t of tasksSaleLine?.records || []) if (idSet.has(t.project_id?.[0]) && t.sale_line_id) add(lineOrderAll.get(t.sale_line_id[0]));
+  for (const [line, byP] of hoursByLineProject) for (const pid of byP.keys()) if (idSet.has(pid)) add(lineOrderAll.get(line));
+  const toDays = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, round(v / 8, 4)]));
+  const lines = [];
+  for (const o of orders) {
+    for (const r of soLinesByOrder.get(o) || []) {
+      let here = 0;
+      let all = 0;
+      const hereM = {};
+      const allM = {};
+      for (const [pid, e] of hoursByLineProject.get(r._id) || []) {
+        all += e.h;
+        for (const [k, v] of Object.entries(e.m)) allM[k] = (allM[k] || 0) + v;
+        if (idSet.has(pid)) {
+          here += e.h;
+          for (const [k, v] of Object.entries(e.m)) hereM[k] = (hereM[k] || 0) + v;
+        }
+      }
+      const { days, ...rest } = stripRow(r);
+      lines.push({ ...rest, days_here: round(here / 8, 4), days_other: round((all - here) / 8, 4), here_m: toDays(hereM), all_m: toDays(allM) });
+    }
+  }
+  // Valori "estesi" della scheda (dal 10/12/2026, solo pagina nuova): la
+  // scheda di un progetto mostra TUTTE le fatture degli ordini collegati
+  // (proprio ordine + ordini delle voci d'ordine dei suoi lavori), parte
+  // non-canone per intero anche se l'ordine è condiviso con altre schede; la
+  // baseline di tutti quegli ordini; le giornate degli altri progetti sulle
+  // voci non-canone di quegli ordini (per un ricavo medio coerente). La
+  // pagina toglie i doppi nei KPI in alto (stessa fattura / giornata / ordine
+  // in più schede visibili). Le colonne della scheda restano quelle di prima.
+  const seenMv = new Set();
+  const extInvoices = [];
+  for (const o of orders) {
+    for (const id of saleOrders.get(o)?.invoice_ids || []) {
+      const m = moves.get(id);
+      if (!m || m.state === "cancel" || seenMv.has(id)) continue;
+      seenMv.add(id);
+      const can = Math.min(canoneByMove.get(id) || 0, m.amount_untaxed || 0);
+      const proj = round((m.amount_untaxed || 0) - can, 2);
+      if (!proj && can) continue; // solo canone: resta alle schede di assistenza
+      const is_credit_note = m.move_type === "out_refund";
+      const due = m.invoice_date_due || null;
+      extInvoices.push({
+        id,
+        order: saleOrders.get(o)?.name || null,
+        date: m.invoice_date || null,
+        due_date: due,
+        state: m.state,
+        amount: m.amount_untaxed,
+        number: m.state === "posted" ? m.name : null,
+        payment_state: m.payment_state,
+        is_credit_note,
+        is_overdue: m.state === "posted" && !is_credit_note && ["not_paid", "partial"].includes(m.payment_state) && !!due && due < dataAsOf,
+        ...(Math.abs(proj - (m.amount_untaxed || 0)) > 0.005 ? { share: proj } : {}),
+      });
+    }
+  }
+  extInvoices.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const otherDays = {}; // progetto -> YYYY-MM -> giornate
+  for (const o of orders) {
+    for (const r of soLinesByOrder.get(o) || []) {
+      if (r.canone) continue;
+      for (const [pid, e] of hoursByLineProject.get(r._id) || []) {
+        if (idSet.has(pid) || assProj.has(pid)) continue;
+        const gi = projGroup.get(pid);
+        if (gi != null && isAssGroup(bucketList[gi])) continue;
+        const byM = (otherDays[pid] = otherDays[pid] || {});
+        for (const [k, v] of Object.entries(e.m)) byM[k] = round((byM[k] || 0) + v / 8, 4);
+      }
+    }
+  }
+  const liveOrders = orders.filter((o) => soProp.get(o)?.state !== "cancel");
+  const ext = {
+    invoices: extInvoices,
+    other_days: otherDays,
+    prop_price: round(sum(liveOrders, (o) => soProp.get(o)?.x_studio_prezzo_indicato_in_proposta || 0), 2),
+    prop_days: round(sum(liveOrders, (o) => soProp.get(o)?.x_studio_quantit_totale_giornate || 0)),
+  };
+  return {
+    ext,
+    orders: orders.map((o) => {
+      const p = soProp.get(o);
+      return {
+        id: o,
+        live: p?.state !== "cancel",
+        name: p?.name || saleOrders.get(o)?.name || String(o),
+        baseline: p?.x_studio_prezzo_indicato_in_proposta || 0,
+        baseline_days: p?.x_studio_quantit_totale_giornate || 0,
+        amount: p?.amount_untaxed ?? saleOrders.get(o)?.amount_untaxed ?? 0,
+        // ordine i cui valori (baseline, fatture) contano nei totali di questa scheda
+        counted: ownSoIds.includes(o),
+      };
+    }),
+    lines,
+  };
+};
 
 // --- Logica "per ordine di vendita" (attiva se ci sono i file facoltativi) ---
 // - Baseline: x_studio_prezzo_indicato_in_proposta ("Prezzo indicato in
@@ -699,7 +830,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
         : null,
       omaggio_days: notaDays("Omaggio"),
       sospese_days: notaDays("Sospese"),
-      so_lines: soLineRecs ? ownSoIds.flatMap((id) => soLinesByOrder.get(id) || []) : null,
+      so_lines: soDetailFor(ids, soIds, ownSoIds),
     },
   });
 }

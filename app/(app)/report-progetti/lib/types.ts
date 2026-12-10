@@ -22,6 +22,9 @@ export interface Invoice {
   // diversa dall'imponibile, e canone escluso segnalato dalla scheda.
   share?: number | null;
   canone_out?: number | null;
+  // Solo nei valori "estesi" del Portfolio: id della fattura Odoo e ordine
+  id?: number;
+  order?: string | null;
 }
 
 export interface PlanningByResource {
@@ -135,7 +138,9 @@ export interface Group {
   sospese_days: number;
   // Portfolio (dal 04/12/2026): dettaglio per voce degli ordini della scheda,
   // fatturato e giornate a foglio ore registrate su quella voce.
-  so_lines?: SoLineDetail[] | null;
+  // Dal 10/12/2026 { orders, lines } (ordini delle voci dei lavori del
+  // progetto, ore del progetto per voce); prima solo l'elenco delle voci.
+  so_lines?: SoLineDetail[] | SoDetail | null;
 }
 
 export interface SoLineDetail {
@@ -144,9 +149,30 @@ export interface SoLineDetail {
   ordered: number;
   invoiced: number;
   draft: number;
-  days: number;
+  // vecchio formato: giornate sulla voce da tutti i progetti
+  days?: number;
+  // nuovo formato: giornate del progetto della scheda / di altri progetti, e per mese
+  days_here?: number;
+  days_other?: number;
+  here_m?: Record<string, number>;
+  all_m?: Record<string, number>;
   canone: boolean;
   invoices: { number: string | null; date: string | null; state: "posted" | "draft"; amount: number }[];
+}
+
+export interface SoDetail {
+  orders: { id?: number; live?: boolean; name: string; baseline: number; baseline_days: number; amount: number; counted: boolean }[];
+  lines: SoLineDetail[];
+  // Dal 10/12/2026 (pagina nuova del Portfolio): valori della scheda estesi a
+  // tutti gli ordini collegati — tutte le loro fatture (parte non-canone),
+  // baseline di quegli ordini, giornate di altri progetti (id progetto ->
+  // YYYY-MM -> giornate) sulle loro voci non-canone.
+  ext?: {
+    invoices: Invoice[];
+    other_days: Record<string, Record<string, number>>;
+    prop_price: number;
+    prop_days: number;
+  };
 }
 
 export interface ProjectLeaderReport {
