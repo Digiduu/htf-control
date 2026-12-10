@@ -191,6 +191,9 @@ async function loadPortfolio(date) {
         payment_state: inv.payment_state,
         is_credit_note: inv.is_credit_note,
         is_overdue: inv.is_overdue,
+        // Quota della scheda e canone escluso (migration 20261210100000_ppd_invoices_share.sql)
+        share: inv.share ?? null,
+        canone_out: inv.canone_out ?? null,
       }))
     ),
     ppd_planning_future: groups.flatMap(({ g }) =>

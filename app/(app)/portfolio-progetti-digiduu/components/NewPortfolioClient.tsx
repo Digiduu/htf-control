@@ -6,6 +6,7 @@ import type { Group } from "../lib/types";
 import type { SoLineDetail } from "../../report-progetti/lib/types";
 import {
   buildMonthlyCalendarForGroup,
+  computeYearScopedMetrics,
   clientNameOf,
   daysBarInfo,
   fmtDate,
@@ -127,6 +128,8 @@ export default function NewPortfolioClient({
   const [showCompleted, setShowCompleted] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [withAssistenza, setWithAssistenza] = useState(false);
+  // null = intera vita dei progetti; un anno = ore e ricavi di quell'anno
+  const [year, setYear] = useState<number | null>(null);
   const [open, setOpen] = useState<Set<number>>(new Set());
 
   const base = useMemo(() => rows.filter((r) => !isInternal(r.group)), [rows]);
@@ -191,16 +194,58 @@ export default function NewPortfolioClient({
     });
   }, [scoped, activeClients, withAssistenza]);
 
+  // Anni selezionabili: dall'inizio del progetto più vecchio all'anno in corso
+  const currentYear = Number(todayISO.slice(0, 4));
+  const years = useMemo(() => {
+    const first = base.reduce((min, r) => {
+      const y = r.group.date_start ? Number(r.group.date_start.slice(0, 4)) : currentYear;
+      return Math.min(min, y);
+    }, currentYear);
+    const out: number[] = [];
+    for (let y = currentYear; y >= Math.max(first, currentYear - 5); y--) out.push(y);
+    return out;
+  }, [base, currentYear]);
+
+  // Con un anno scelto: giornate spese e ricavi actual/bozza esatti di
+  // quell'anno (foglio ore mensile e fatture, con la quota della scheda);
+  // giornate ordinate, baseline e forecast ripartiti in proporzione alle
+  // giornate spese nell'anno (non hanno una data). Restano solo i progetti
+  // con giornate, fatture o pianificazione in quell'anno.
+  const shown = useMemo(() => {
+    if (!year) return visible;
+    const inYear = (d: string | null) => !!d && d.slice(0, 4) === String(year);
+    return visible
+      .map((r) => {
+        const m = computeYearScopedMetrics(r.group, r.monthlyDays, year);
+        const invoices = (r.group.invoices || []).filter((i) => inYear(i.date));
+        return {
+          ...r,
+          group: {
+            ...r.group,
+            prop_days: m.propDays,
+            prop_price: m.propPrice,
+            act_days: m.actDays,
+            act_rev: m.actRev,
+            draft_rev: m.draftRev,
+            plan_days: m.planDays,
+            fc_rev: m.fcRev,
+            invoices,
+          },
+        };
+      })
+      .filter((r) => r.group.act_days > 0.01 || r.group.invoices.length > 0 || r.group.plan_days > 0.01);
+  }, [visible, year]);
+
   const enriched = useMemo(
     () =>
-      visible
+      shown
         .map((r) => ({ ...r, m: metricsOf(r.group, todayISO) }))
         .sort((a, b) => b.m.alertCount - a.m.alertCount || (b.group.fc_rev || 0) - (a.group.fc_rev || 0)),
-    [visible, todayISO]
+    [shown, todayISO]
   );
 
   const totals = useMemo(() => {
-    const s = (f: (g: Group) => number) => visible.reduce((a, r) => a + (f(r.group) || 0), 0);
+    const s = (f: (g: Group) => number) => shown.reduce((a, r) => a + (f(r.group) || 0), 0);
     const propDays = s((g) => g.prop_days);
     const propPrice = s((g) => g.prop_price);
     const actDays = s((g) => g.act_days);
@@ -218,7 +263,7 @@ export default function NewPortfolioClient({
       sospese: s((g) => g.sospese_days),
       alertProjects: enriched.filter((r) => r.m.alertCount > 0).length,
     };
-  }, [visible, enriched]);
+  }, [shown, enriched]);
 
   const counts = useMemo(() => {
     const inPl = base.filter((r) => (pls.length ? pls.includes(r.plName) : withAssistenza || !isAssistenzaPl(r.plName)));
@@ -303,6 +348,28 @@ export default function NewPortfolioClient({
             : "senza i progetti di Debora e senza ore/canoni di assistenza nelle schede"}
         </span>
       </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-bold uppercase tracking-wide text-violet-700">Anno</span>
+        <div className="inline-flex rounded-full border border-violet-200 bg-white p-0.5">
+          {[null, ...years].map((y) => (
+            <button
+              key={y ?? "tutti"}
+              type="button"
+              onClick={() => setYear(y)}
+              aria-pressed={year === y}
+              className={`rounded-full px-3 py-1 text-xs font-bold ${year === y ? "bg-violet-700 text-white" : "text-violet-800 hover:text-pink-700"}`}
+            >
+              {y ?? "Tutti"}
+            </button>
+          ))}
+        </div>
+        {year && (
+          <span className="text-xs text-[#80779a]">
+            Dati del {year}: giornate spese e ricavi actual/bozza esatti; giornate ordinate, baseline e forecast ripartiti in
+            proporzione alle giornate spese nell&apos;anno. Omaggio/sospese restano sull&apos;intera vita.
+          </span>
+        )}
+      </div>
 
       {/* KPI + elenco compatto */}
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -343,7 +410,7 @@ export default function NewPortfolioClient({
           <KpiCard label="Progetti con alert">
             <div className={`text-3xl font-bold tabular-nums ${totals.alertProjects ? "text-rose-600" : "text-emerald-600"}`}>
               {totals.alertProjects}
-              <span className="ml-1 text-base font-semibold text-[#80779a]">su {visible.length}</span>
+              <span className="ml-1 text-base font-semibold text-[#80779a]">su {shown.length}</span>
             </div>
             <div className="text-xs text-[#80779a]">giornate sforate · milestone scadute · SAL/certificato assenti</div>
           </KpiCard>
@@ -432,6 +499,7 @@ export default function NewPortfolioClient({
             monthlyDays={monthlyDays}
             m={m}
             todayISO={todayISO}
+            year={year}
             note={analysisNoteByGroupId[g.id]}
             open={open.has(g.id)}
             onToggle={() => toggleOpen(g.id)}
@@ -448,6 +516,7 @@ function ProjectCard({
   monthlyDays,
   m,
   todayISO,
+  year,
   note,
   open,
   onToggle,
@@ -457,6 +526,7 @@ function ProjectCard({
   monthlyDays: Record<string, number>;
   m: Metrics;
   todayISO: string;
+  year: number | null;
   note?: string;
   open: boolean;
   onToggle: () => void;
@@ -509,7 +579,7 @@ function ProjectCard({
                     {showRevenue ? "▾ Chiudi dettaglio ricavi" : "▸ Esplodi dettaglio ricavi"}
                   </ExplodeButton>
                 </div>
-                {showMonths && <MonthsStrip g={g} monthlyDays={monthlyDays} todayISO={todayISO} />}
+                {showMonths && <MonthsStrip g={g} monthlyDays={monthlyDays} todayISO={todayISO} year={year} />}
                 {showRevenue && <RevenueByLine g={g} />}
               </div>
             }
@@ -667,8 +737,8 @@ function RevenueByLine({ g }: { g: Group }) {
 }
 
 // Andamento mese per mese del progetto (stesse celle della pagina attuale).
-function MonthsStrip({ g, monthlyDays, todayISO }: { g: Group; monthlyDays: Record<string, number>; todayISO: string }) {
-  const cal = buildMonthlyCalendarForGroup(g, monthlyDays, todayISO);
+function MonthsStrip({ g, monthlyDays, todayISO, year }: { g: Group; monthlyDays: Record<string, number>; todayISO: string; year: number | null }) {
+  const cal = buildMonthlyCalendarForGroup(g, monthlyDays, todayISO, year ? { yearFilter: year } : undefined);
   return (
     <div className="mt-3 overflow-x-auto rounded-xl border border-violet-100 bg-white p-2">
       <div className="flex min-w-max">

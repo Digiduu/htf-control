@@ -498,6 +498,11 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
         payment_state: m.payment_state,
         is_credit_note,
         is_overdue: m.state === "posted" && !is_credit_note && ["not_paid", "partial"].includes(m.payment_state) && !!due && due < dataAsOf,
+        // Quota che conta nei ricavi di questa scheda (solo se diversa
+        // dall'imponibile: canoni esclusi, ordine condiviso) e canone escluso
+        // segnalato da questa scheda: servono al filtro anno della pagina.
+        ...(Math.abs((shareOf.get(m.id) ?? m.amount_untaxed) - m.amount_untaxed) > 0.005 ? { share: shareOf.get(m.id) } : {}),
+        ...(canoneOut.get(m.id) ? { canone_out: canoneOut.get(m.id) } : {}),
       };
     })
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));

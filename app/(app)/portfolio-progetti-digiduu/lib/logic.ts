@@ -629,9 +629,13 @@ export function computeYearScopedMetrics(g: Group, monthlyDays: Record<string, n
   const totalActDays = Object.values(monthlyDays).reduce((a, d) => a + d, 0);
   const actDays = Object.entries(monthlyDays).reduce((sum, [m, d]) => (inYear(m) ? sum + d : sum), 0);
 
-  const invoicesInYear = (g.invoices || []).filter((inv) => inYear(inv.date.slice(0, 7)));
-  const actRev = invoicesInYear.filter((inv) => inv.state === "posted").reduce((a, inv) => a + (inv.is_credit_note ? -inv.amount : inv.amount), 0);
-  const draftRev = invoicesInYear.filter((inv) => inv.state === "draft").reduce((a, inv) => a + inv.amount, 0);
+  // Quota della fattura che conta in questa scheda (canoni esclusi, ordini
+  // condivisi); con "Includi ore di assistenza" si rimette anche il canone.
+  const included = !!g.assistenza_excluded?.included;
+  const amountOf = (inv: Group["invoices"][number]) => (inv.share ?? inv.amount) + (included ? inv.canone_out || 0 : 0);
+  const invoicesInYear = (g.invoices || []).filter((inv) => !!inv.date && inYear(inv.date.slice(0, 7)));
+  const actRev = invoicesInYear.filter((inv) => inv.state === "posted").reduce((a, inv) => a + (inv.is_credit_note ? -amountOf(inv) : amountOf(inv)), 0);
+  const draftRev = invoicesInYear.filter((inv) => inv.state === "draft").reduce((a, inv) => a + amountOf(inv), 0);
 
   let planDays = 0;
   for (const r of g.planning_future?.by_resource || []) {

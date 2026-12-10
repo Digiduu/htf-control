@@ -18,6 +18,10 @@ export interface Invoice {
     | "invoicing_legacy";
   is_credit_note: boolean;
   is_overdue: boolean;
+  // Portfolio (dal 10/12/2026): quota che conta nei ricavi della scheda, se
+  // diversa dall'imponibile, e canone escluso segnalato dalla scheda.
+  share?: number | null;
+  canone_out?: number | null;
 }
 
 export interface PlanningByResource {
