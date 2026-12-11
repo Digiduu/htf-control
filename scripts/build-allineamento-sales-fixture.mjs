@@ -37,13 +37,15 @@
 //   date) → res_id = opportunità, author_id = autore.
 // - activities.json: mail.activity [res_model=crm.lead] (solo aperte; id,
 //   res_id, activity_type_id, summary, date_deadline, user_id).
-// - invoices.json: account.move [move_type=out_invoice, company_id=6,
-//   state != cancel, invoice_date >= 1° gennaio dell'anno di M] (id, name,
-//   invoice_date, state, partner_id, commercial_partner_id, invoice_origin,
-//   amount_untaxed).
+// - invoices.json: account.move [move_type in (out_invoice, out_refund),
+//   company_id=6, state != cancel, invoice_date >= 1° gennaio dell'anno di M]
+//   (id, name, move_type, invoice_date, state, partner_id,
+//   commercial_partner_id, invoice_origin, amount_untaxed). Dal 11/12/2026
+//   anche le note di credito (out_refund), in negativo; con file vecchi senza
+//   move_type le righe sono tutte fatture.
 // - invoices_by_month.json: aggregate_records sullo stesso dominio, groupby
-//   [invoice_date:month, state], aggregates [amount_untaxed:sum, __count]
-//   → solo verifica dei totali (lo script si ferma se non tornano).
+//   [invoice_date:month, state, move_type], aggregates [amount_untaxed:sum,
+//   __count] → solo verifica dei totali (lo script si ferma se non tornano).
 // - piano.json: x_piano_fatturazione_d [x_studio_company_id=6] (solo attive,
 //   x_active; id, x_name, x_studio_cliente, x_studio_date, x_studio_value,
 //   x_studio_many2one_field_WPfGn = ordine, x_studio_kanban_state,
@@ -230,11 +232,11 @@ const invoices = load("invoices.json");
 {
   const agg = {};
   for (const i of invoices) {
-    const k = `${i.invoice_date.slice(0, 7)}|${i.state}`;
+    const k = `${i.invoice_date.slice(0, 7)}|${i.state}|${i.move_type || "out_invoice"}`;
     agg[k] = (agg[k] || 0) + i.amount_untaxed;
   }
   for (const g of loadFile("invoices_by_month.json").groups) {
-    const k = `${g["invoice_date:month"][0].slice(0, 7)}|${g.state}`;
+    const k = `${g["invoice_date:month"][0].slice(0, 7)}|${g.state}|${g.move_type || "out_invoice"}`;
     if (Math.abs((agg[k] || 0) - g["amount_untaxed:sum"]) > 0.01) fail(`totale fatture ${k}: ${agg[k]} ≠ ${g["amount_untaxed:sum"]}`);
     delete agg[k];
   }
@@ -247,19 +249,25 @@ for (const i of invoices) {
   if (!["posted", "draft"].includes(i.state)) continue;
   const month = i.invoice_date.slice(0, 7);
   if (month < PIPE_FIRST || month > PIPE_LAST) continue;
+  // Note di credito: in negativo, su una riga a parte
+  const refund = i.move_type === "out_refund";
+  const amount = refund ? -i.amount_untaxed : i.amount_untaxed;
   if (month < PIPE_DETAIL_FROM) {
-    if (i.state === "posted") pipeMonthly[month] = (pipeMonthly[month] || 0) + i.amount_untaxed;
+    if (i.state === "posted") pipeMonthly[month] = (pipeMonthly[month] || 0) + amount;
     continue;
   }
   const pid = (i.partner_id || i.commercial_partner_id)[0];
   const state = i.state === "posted" ? "Fatturato" : "Contrattualizzato";
   const order = (i.invoice_origin || i.name || "").trim();
   const partner = clientName(pid);
-  const key = [month, state, partner, order].join("|");
+  const key = [month, state, partner, order, refund ? "nc" : ""].join("|");
   if (!invCells.has(key)) {
-    invCells.set(key, { month, state, partner, order, desc: i.state === "posted" ? "Fattura confermata" : "Fattura in bozza", value: 0, account: accountOf(pid) });
+    const desc = refund
+      ? i.state === "posted" ? "Nota di credito confermata" : "Nota di credito in bozza"
+      : i.state === "posted" ? "Fattura confermata" : "Fattura in bozza";
+    invCells.set(key, { month, state, partner, order, desc, value: 0, account: accountOf(pid) });
   }
-  invCells.get(key).value += i.amount_untaxed;
+  invCells.get(key).value += amount;
 }
 for (const k of Object.keys(pipeMonthly)) pipeMonthly[k] = round2(pipeMonthly[k]);
 
