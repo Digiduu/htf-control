@@ -162,6 +162,8 @@ async function loadPortfolio(date) {
         // Logica "per ordine di vendita" (migration 20261125120000_ppd_by_order_fields.sql)
         update_status: g.update_status ?? null,
         spent_by_resource: g.spent_by_resource ?? null,
+        // Giornate del mese in bozza (migration 20261215100000_ppd_spent_draft.sql)
+        spent_draft_by_resource: g.spent_draft_by_resource ?? null,
         baseline_missing: g.baseline_missing ?? null,
         fc_consuntivi: g.fc_consuntivi ?? null,
         fc_consuntivi_lines: g.fc_consuntivi_lines ?? null,

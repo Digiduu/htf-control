@@ -634,7 +634,11 @@ function PlanningTable({
                           "—"
                         )
                       ) : hasResSpent && m === cur ? (
-                        <PlanSpent planned={r.days[m] || 0} spent={spentOf(r.resource)} />
+                        <PlanSpent
+                          planned={r.days[m] || 0}
+                          spent={spentOf(r.resource)}
+                          draft={r.first && g.spent_draft_by_resource ? g.spent_draft_by_resource[r.resource] || 0 : undefined}
+                        />
                       ) : r.days[m] ? (
                         <b className="text-gray-900">{fmtDays(r.days[m])}</b>
                       ) : (
@@ -694,8 +698,12 @@ function SpentOnly({ planned, spent }: { planned: number; spent: number }) {
   );
 }
 
-function PlanSpent({ planned, spent }: { planned: number; spent: number }) {
+// draft (mese corrente, Portfolio): giornate a foglio ore non ancora
+// convalidate. Bollino rosso se ce ne sono, verde se tutte convalidate.
+function PlanSpent({ planned, spent, draft }: { planned: number; spent: number; draft?: number }) {
   const over = spent > planned;
+  const showDot = draft != null && (spent > 0.001 || draft > 0.001);
+  const inDraft = (draft || 0) > 0.001;
   return (
     <span
       className="whitespace-nowrap font-mono tabular-nums"
@@ -704,6 +712,13 @@ function PlanSpent({ planned, spent }: { planned: number; spent: number }) {
       <b className="text-gray-900">{planned ? fmtDays(planned) : "0"}</b>
       <span className="text-gray-400"> / </span>
       <b className={over ? "text-red-600" : "text-emerald-600"}>{spent ? fmtDays(spent) : "0"}</b>
+      {showDot && (
+        <span
+          className={`ml-1 inline-block h-2 w-2 rounded-full align-middle ${inDraft ? "bg-red-500" : "bg-emerald-500"}`}
+          title={inDraft ? `${fmtDays(draft!)} gg ancora in bozza (da convalidare)` : "Ore tutte convalidate"}
+          aria-label={inDraft ? "Ore in bozza" : "Ore convalidate"}
+        />
+      )}
     </span>
   );
 }

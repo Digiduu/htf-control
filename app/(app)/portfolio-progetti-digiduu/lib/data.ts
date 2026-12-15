@@ -188,6 +188,7 @@ export async function fetchVisibleGroups(supabase: SupabaseClient, onlyGroupId?:
       // Logica "per ordine di vendita" (migration 20261125120000_ppd_by_order_fields.sql)
       update_status: g.update_status ?? null,
       spent_by_resource: g.spent_by_resource ?? undefined,
+      spent_draft_by_resource: g.spent_draft_by_resource ?? undefined,
       baseline_missing: g.baseline_missing ?? undefined,
       fc_consuntivi: g.fc_consuntivi ?? undefined,
       fc_consuntivi_lines: g.fc_consuntivi_lines ?? undefined,
