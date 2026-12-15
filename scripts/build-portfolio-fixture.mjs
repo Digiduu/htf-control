@@ -391,6 +391,11 @@ const tasksSaleLine = optional("tasks_sale_line.json");
 const saleLinesRaw = optional("sale_lines.json");
 const tsTaskMonth = optional("ts_task_month.json")?.groups;
 const tsTaskEmployee = optional("ts_task_employee_month.json")?.groups || [];
+// ts_task_employee_draft.json (facoltativo, dal 15/12/2026): stessa query di
+// ts_task_employee_month.json ma con date >= 1° del mese di generazione e
+// validated = false (ore non ancora convalidate). Per persona, giornate del
+// mese corrente in bozza: bollino rosso/verde nella tabella di pianificazione.
+const tsTaskEmployeeDraft = optional("ts_task_employee_draft.json")?.groups || null;
 const BY_ORDER = !!(soProposta && tasksSaleLine && saleLinesRaw && tsTaskMonth);
 const soProp = new Map([...(soProposta?.records || []), ...extraOrders].map((s) => [s.id, s]));
 // sale_lines_planning.json (facoltativo): voci d'ordine usate solo nei turni
@@ -521,6 +526,18 @@ if (BY_ORDER) {
     const res = (orderSpentByRes[i][r.employee_id[1]] ||= {});
     res[month] = round((res[month] || 0) + r["unit_amount:sum"] / 8);
   }
+}
+// Giornate in bozza del mese corrente per persona, nello stesso gruppo delle
+// giornate spese (stessa regola per ordine di vendita)
+const draftByRes = bucketList.map(() => (tsTaskEmployeeDraft ? {} : null));
+for (const r of tsTaskEmployeeDraft || []) {
+  const pid = r.project_id?.[0];
+  if (assProj.has(pid) || !r.employee_id) continue;
+  if (r["date:month"][0].slice(0, 7) !== dataAsOf.slice(0, 7)) continue;
+  const i = BY_ORDER ? targetGroup(pid, r.task_id?.[0], r["date:month"][0]) : projGroup.get(pid);
+  if (i == null) continue;
+  const name = r.employee_id[1];
+  draftByRes[i][name] = round((draftByRes[i][name] || 0) + r["unit_amount:sum"] / 8);
 }
 
 // Ordine collegato a più schede (es. Brombal DD10013 su "Affiancamento" e
@@ -789,6 +806,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
       stage: m2oName(canon.stage_id),
       update_status: statusById.get(canon.id) ?? null,
       spent_by_resource: spentByResource,
+      spent_draft_by_resource: draftByRes[bi],
       date_start: starts[0] || null,
       date_end: ends[ends.length - 1] || null,
       chiusura: canon.x_studio_data_chiusura_progetto || null,
