@@ -22,8 +22,8 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   const personByName = useMemo(() => new Map(doc.people.map((p) => [p.name, p])), [doc]);
   const roleOf = (p: CapacityPerson) => p.roles[0] || NO_ROLE;
   const roles = useMemo(() => {
-    const set = [...new Set(doc.people.filter((p) => !p.generic).map(roleOf))].filter((r) => r !== NO_ROLE).sort((a, b) => a.localeCompare(b, "it"));
-    if (doc.people.some((p) => !p.generic && roleOf(p) === NO_ROLE)) set.push(NO_ROLE);
+    const set = [...new Set(doc.people.map(roleOf))].filter((r) => r !== NO_ROLE).sort((a, b) => a.localeCompare(b, "it"));
+    if (doc.people.some((p) => roleOf(p) === NO_ROLE)) set.push(NO_ROLE);
     return set;
   }, [doc]);
   const roleOk = (name: string) => {
@@ -147,14 +147,29 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
       return Math.max(0, ...row.map((c, i) => tot(c) / Math.max(p.avail[i] || 0, 0.1)));
     };
     const sortPeak = (list: CapacityPerson[]) => [...list].sort((a, b) => peak(b) - peak(a) || a.name.localeCompare(b.name, "it"));
+    // Un blocco per ruolo predefinito: prima chi ha l'obiettivo compilato,
+    // poi chi non ce l'ha, in fondo le risorse generiche ("Risorsa PL"…).
+    const byRole = roles
+      .map((r) => {
+        const inRole = visible.filter((p) => roleOf(p) === r);
+        return {
+          role: r,
+          people: [
+            ...sortPeak(inRole.filter((p) => !p.generic && p.ggsett)),
+            ...sortPeak(inRole.filter((p) => !p.generic && !p.ggsett)),
+            ...sortPeak(inRole.filter((p) => p.generic)),
+          ],
+          goalPeople: doc.people.filter((p) => roleOf(p) === r && !p.generic && p.ggsett),
+        };
+      })
+      .filter((g) => g.people.length);
     return {
-      compiled: sortPeak(visible.filter((p) => !p.generic && p.ggsett)),
-      notCompiled: sortPeak(visible.filter((p) => !p.generic && !p.ggsett)),
-      generic: sortPeak(visible.filter((p) => p.generic)),
+      byRole,
+      all: byRole.flatMap((g) => g.people),
       teamPeople: doc.people.filter((p) => !p.generic && p.ggsett && roleOk(p.name)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- roleOk/personRow dipendono solo da role, idx e doc
-  }, [doc, idx, role, onlyAllocated]);
+  }, [doc, idx, role, roles, onlyAllocated]);
 
   function totalCol(row: PS[], goals: (number | null)[]) {
     const t = row.reduce((a, c) => a + tot(c), 0);
@@ -305,7 +320,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   // --- Render ----------------------------------------------------------------
   const allIds =
     view === "risorsa"
-      ? [...resourceView.compiled, ...resourceView.notCompiled, ...resourceView.generic].map((p) => `r:${p.name}`)
+      ? resourceView.all.map((p) => `r:${p.name}`)
       : projectView.visible.map((k) => `p:${k.key}`);
   const team = sumRows(resourceView.teamPeople.map((p) => personRow(p.name)), n);
   const teamGoal = doc.months.map((_, i) => resourceView.teamPeople.reduce((a, p) => a + (p.avail[i] ?? 0), 0));
@@ -416,12 +431,29 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                   {team.map((c, i) => assignedCell(c, teamGoal[i], doc.months[i], `Team · ${monthLong(doc.months[i])}`, [["Obiettivo / disponibili", fmt(teamGoal[i])]]))}
                   {totalCol(team, teamGoal)}
                 </tr>
-                {resourceView.compiled.length > 0 && groupHeader("Obiettivo mensile compilato", resourceView.compiled.length)}
-                {resourceView.compiled.map(personRows)}
-                {resourceView.notCompiled.length > 0 && groupHeader("Obiettivo mensile non compilato in Odoo", resourceView.notCompiled.length)}
-                {resourceView.notCompiled.map(personRows)}
-                {resourceView.generic.length > 0 && groupHeader("Risorse generiche in Odoo (da assegnare)", resourceView.generic.length)}
-                {resourceView.generic.map(personRows)}
+                {resourceView.byRole.map((g) => {
+                  const row = sumRows(g.people.map((p) => personRow(p.name)), n);
+                  const goal = doc.months.map((_, i) => g.goalPeople.reduce((a, p) => a + (p.avail[i] ?? 0), 0));
+                  return (
+                    <Fragment key={`role:${g.role}`}>
+                      <tr className={s.roleRow}>
+                        <th className={s.stickyCol}>
+                          <span className={s.name}>{g.role}</span>
+                          <span className={s.sub}>
+                            {g.people.length} {g.people.length === 1 ? "risorsa" : "risorse"} · {g.goalPeople.length} con obiettivo
+                          </span>
+                        </th>
+                        {row.map((c, i) =>
+                          assignedCell(c, g.goalPeople.length ? goal[i] : null, doc.months[i], `${g.role} · ${monthLong(doc.months[i])}`, [
+                            ["Obiettivo / disponibili", g.goalPeople.length ? fmt(goal[i]) : "n.d."],
+                          ])
+                        )}
+                        {totalCol(row, g.goalPeople.length ? goal : doc.months.map(() => null))}
+                      </tr>
+                      {g.people.map(personRows)}
+                    </Fragment>
+                  );
+                })}
               </>
             ) : (
               <>
@@ -530,6 +562,10 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
           <li>
             Budget per codice, solo progetti senza &quot;Assistenza&quot; nel nome: ordinate = ore allocate ÷ 8 dei progetti sopra le 16h (sotto è un segnaposto), registrate = ore
             effettive ÷ 8. Residuo = ordinate − registrate; da pianificare = residuo − giornate pianificate (pubblicate + bozza, tutte le risorse).
+          </li>
+          <li>
+            Ruolo = &quot;Ruolo predefinito&quot; del dipendente nel Planning Odoo; chi non ce l&apos;ha non compare. Per ogni ruolo la prima riga somma le giornate
+            assegnate di tutte le sue risorse e l&apos;obiettivo di chi ce l&apos;ha compilato.
           </li>
           <li>Giorni lavorativi: lunedì–venerdì, festività non considerate. Il filtro Ruolo non cambia il residuo mensile di una persona, che resta calcolato su tutti i suoi progetti.</li>
         </ul>

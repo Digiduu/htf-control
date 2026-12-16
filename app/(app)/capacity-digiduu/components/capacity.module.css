@@ -241,6 +241,13 @@
   background: var(--sel);
   font-weight: 600;
 }
+/* Prima riga di ogni ruolo: totale del ruolo, separata dal blocco precedente */
+.roleRow th,
+.roleRow td {
+  background: var(--chip);
+  font-weight: 600;
+  border-top: 2px solid var(--line, #d9d4e3);
+}
 
 .rowHead {
   cursor: pointer;

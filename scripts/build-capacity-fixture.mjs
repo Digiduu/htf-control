@@ -14,7 +14,8 @@
 //   Planning: conta solo il mese di inizio dello slot, senza spezzarlo sui
 //   giorni (il Planning Digiduu usa "bucket" mensili di slot da 1 giorno).
 // - employees.json: hr.employee company_id=6, campi name, resource_id,
-//   job_title, job_id, x_studio_obiettivo_giornate ("Obiettivo mensile gg").
+//   job_title, job_id, default_planning_role_id ("Ruolo predefinito" del
+//   Planning), x_studio_obiettivo_giornate ("Obiettivo mensile gg").
 // - projects.json: project.project company_id=6 attivi e archiviati, campi
 //   name, date_start, date, allocated_hours, effective_hours.
 //
@@ -22,6 +23,9 @@
 // - 12 mesi dal mese della data di generazione, giorni lavorativi lun–ven
 //   (festività ignorate).
 // - Giornate = ore allocate / 8. Slot senza risorsa scartati.
+// - Ruolo = default_planning_role_id del dipendente. Dipendenti senza ruolo
+//   predefinito e risorse di Planning senza dipendente sono esclusi, con i
+//   loro slot (dal 16/12/2026; prima il ruolo era la mansione job_id).
 // - Slot su progetti con "Ferie" nel nome: non sono giornate assegnate, si
 //   sottraggono all'obiettivo della persona in quel mese.
 // - Obiettivo/disponibili = max(0, obiettivo mensile − ferie); obiettivo 0 o
@@ -91,10 +95,18 @@ function splitProjectName(name) {
 const employees = load("employees.json").records;
 const personByResource = new Map();
 const people = [];
+const noRole = [];
 for (const e of employees) {
   if (!e.resource_id) continue;
   const name = displayName(e.name);
-  const role = (e.job_id && e.job_id[1]) || e.job_title || "Senza ruolo";
+  // Ruolo = "Ruolo predefinito" del Planning (default_planning_role_id).
+  // Chi non lo ha (utenti tecnici, direzione, fornitori…) resta fuori dalla
+  // Capacity, insieme ai suoi slot.
+  const role = e.default_planning_role_id ? e.default_planning_role_id[1] : null;
+  if (!role) {
+    noRole.push(displayName(e.name));
+    continue;
+  }
   const goal = e.x_studio_obiettivo_giornate || null;
   const p = { name, ggsett: goal, roles: [role], avail: [], ferie: months.map(() => 0), generic: isGeneric(e.name) };
   personByResource.set(e.resource_id[0], p);
@@ -108,6 +120,7 @@ const titles = {};
 const keysWithSlots = new Set();
 const projectIdsWithSlots = new Set();
 let skippedNoResource = 0;
+const skippedNoRole = new Set();
 for (const g of groups) {
   if (!g.resource_id) {
     skippedNoResource++;
@@ -117,13 +130,11 @@ for (const g of groups) {
   const mi = monthIdx.get(month);
   if (mi === undefined) continue;
   const days = g["allocated_hours:sum"] / 8;
-  let person = personByResource.get(g.resource_id[0]);
+  const person = personByResource.get(g.resource_id[0]);
   if (!person) {
-    // Risorsa di Planning senza dipendente Digiduu: la teniamo comunque,
-    // senza obiettivo (finisce tra i "non compilati" o tra le generiche).
-    person = { name: displayName(g.resource_id[1]), ggsett: null, roles: ["Senza ruolo"], avail: [], ferie: months.map(() => 0), generic: isGeneric(g.resource_id[1]) };
-    personByResource.set(g.resource_id[0], person);
-    people.push(person);
+    // Risorsa senza ruolo predefinito (o senza dipendente Digiduu): esclusa.
+    skippedNoRole.add(displayName(g.resource_id[1]));
+    continue;
   }
   const projName = g.project_id ? g.project_id[1] : "Senza progetto";
   if (/Ferie/i.test(projName)) {
@@ -160,3 +171,5 @@ mkdirSync(OUT_DIR, { recursive: true });
 const file = join(OUT_DIR, `${dataAsOf}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1));
 console.log(`Scritto ${file}: ${people.length} persone, ${items.length} righe, ${Object.keys(budget).length} codici budget, ${skippedNoResource} gruppi senza risorsa scartati.`);
+console.log(`Esclusi senza ruolo predefinito: ${noRole.join(", ") || "nessuno"}`);
+console.log(`Risorse con slot escluse (senza ruolo o non dipendenti): ${[...skippedNoRole].join(", ") || "nessuna"}`);
