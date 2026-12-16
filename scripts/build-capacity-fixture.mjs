@@ -25,7 +25,8 @@
 // - Giornate = ore allocate / 8. Slot senza risorsa scartati.
 // - Ruolo = default_planning_role_id del dipendente. Dipendenti senza ruolo
 //   predefinito e risorse di Planning senza dipendente sono esclusi, con i
-//   loro slot (dal 16/12/2026; prima il ruolo era la mansione job_id).
+//   loro slot (dal 16/12/2026; prima il ruolo era la mansione job_id), così
+//   come i ruoli Delivery Manager, Sales Manager e Sales Specialist.
 // - Slot su progetti con "Ferie" nel nome: non sono giornate assegnate, si
 //   sottraggono all'obiettivo della persona in quel mese.
 // - Obiettivo/disponibili = max(0, obiettivo mensile − ferie); obiettivo 0 o
@@ -96,6 +97,8 @@ const employees = load("employees.json").records;
 const personByResource = new Map();
 const people = [];
 const noRole = [];
+// Ruoli fuori dalla Capacity (decisione del 16/12/2026): non fanno delivery.
+const EXCLUDED_ROLES = new Set(["Delivery Manager", "Sales Manager", "Sales Specialist"]);
 for (const e of employees) {
   if (!e.resource_id) continue;
   const name = displayName(e.name);
@@ -103,7 +106,7 @@ for (const e of employees) {
   // Chi non lo ha (utenti tecnici, direzione, fornitori…) resta fuori dalla
   // Capacity, insieme ai suoi slot.
   const role = e.default_planning_role_id ? e.default_planning_role_id[1] : null;
-  if (!role) {
+  if (!role || EXCLUDED_ROLES.has(role)) {
     noRole.push(displayName(e.name));
     continue;
   }
@@ -171,5 +174,5 @@ mkdirSync(OUT_DIR, { recursive: true });
 const file = join(OUT_DIR, `${dataAsOf}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1));
 console.log(`Scritto ${file}: ${people.length} persone, ${items.length} righe, ${Object.keys(budget).length} codici budget, ${skippedNoResource} gruppi senza risorsa scartati.`);
-console.log(`Esclusi senza ruolo predefinito: ${noRole.join(", ") || "nessuno"}`);
+console.log(`Esclusi (senza ruolo predefinito o ruolo escluso): ${noRole.join(", ") || "nessuno"}`);
 console.log(`Risorse con slot escluse (senza ruolo o non dipendenti): ${[...skippedNoRole].join(", ") || "nessuna"}`);
