@@ -87,10 +87,10 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
     );
   };
 
-  // "spese X": verde entro le giornate assegnate, rosso oltre
+  // Giornate spese: verdi entro le giornate assegnate, rosso oltre
   const spentLine = (spent: number | undefined, planned: number) =>
     spent === undefined || (spent <= EPS && planned <= EPS) ? null : (
-      <span className={`${s.spent} ${spent - planned > EPS ? s.spentOver : ""}`}>spese {fmt(spent)}</span>
+      <span className={`${s.spent} ${spent - planned > EPS ? s.spentOver : ""}`}>{fmt(spent)}</span>
     );
   const spentTip = (spent: number | undefined): [string, string, string?][] => (spent === undefined ? [] : [["Spese (fogli ore)", fmt(spent)]]);
 
