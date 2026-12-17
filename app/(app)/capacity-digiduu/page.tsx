@@ -3,6 +3,8 @@ import { createAdminClient } from "../../lib/supabase/admin";
 import type { CapacityDoc } from "./lib/types";
 import { figtree } from "../../lib/fonts";
 import CapacityClient from "./components/CapacityClient";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 
 // Modulo in anteprima, visibile solo a chi passa requireCapacityAccess()
@@ -13,14 +15,20 @@ import CapacityClient from "./components/CapacityClient";
 export default async function CapacityDigiduuPage() {
   await requireCapacityAccess();
 
-  const supabase = createAdminClient();
-  const { data: rows, error } = await supabase
-    .from("capacity_digiduu_generations")
-    .select("date, data")
-    .order("date", { ascending: false })
-    .limit(1);
-
-  const doc = (rows?.[0]?.data as CapacityDoc | undefined) ?? null;
+  // Solo sviluppo locale: con CAPACITY_LOCAL_FIXTURE=<YYYY-MM-DD> in .env.local
+  // il documento si legge da fixtures/capacity-digiduu/<data>.json invece che
+  // da Supabase, per provare una nuova versione senza toccare la produzione.
+  const localDate = process.env.NODE_ENV === "development" ? process.env.CAPACITY_LOCAL_FIXTURE?.trim() : undefined;
+  let doc: CapacityDoc | null = null;
+  let error: { message: string } | null = null;
+  if (localDate) {
+    doc = JSON.parse(readFileSync(join(process.cwd(), "fixtures", "capacity-digiduu", `${localDate}.json`), "utf-8")) as CapacityDoc;
+  } else {
+    const supabase = createAdminClient();
+    const res = await supabase.from("capacity_digiduu_generations").select("date, data").order("date", { ascending: false }).limit(1);
+    error = res.error;
+    doc = (res.data?.[0]?.data as CapacityDoc | undefined) ?? null;
+  }
 
   return (
     <div className={`p-6 ${figtree.className}`}>

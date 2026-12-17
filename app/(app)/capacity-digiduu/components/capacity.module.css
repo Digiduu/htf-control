@@ -423,3 +423,15 @@
     width: 170px;
   }
 }
+/* Giornate spese da fogli ore (mese in corso): verdi entro l'assegnato, rosse oltre */
+.spent {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #047857;
+  white-space: nowrap;
+}
+.spentOver {
+  color: var(--over-fg);
+}

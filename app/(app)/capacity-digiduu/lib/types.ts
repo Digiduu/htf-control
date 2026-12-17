@@ -34,4 +34,7 @@ export interface CapacityDoc {
   budget: Record<string, CapacityBudget>;
   ends: Record<string, string>;
   asof: string;
+  // Giornate spese da fogli ore nel mese di generazione (dal 17/12/2026):
+  // [persona, mese YYYY-MM, chiave progetto, giornate]
+  spent?: [string, string, string, number][];
 }

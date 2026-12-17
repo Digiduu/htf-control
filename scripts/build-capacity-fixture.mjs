@@ -20,8 +20,10 @@
 //   name, date_start, date, allocated_hours, effective_hours.
 //
 // Regole:
-// - 12 mesi dal mese della data di generazione, giorni lavorativi lun–ven
-//   (festività ignorate).
+// - 12 mesi dal mese della data di generazione, più i PAST_MONTHS mesi
+//   precedenti (dal 17/12/2026: consuntivo pianificate / spese), giorni
+//   lavorativi lun–ven (festività ignorate). Il domain di planning.json e di
+//   timesheet.json deve quindi partire dal 1° del primo mese passato.
 // - Giornate = ore allocate / 8. Slot senza risorsa scartati.
 // - Ruolo = default_planning_role_id del dipendente. Dipendenti senza ruolo
 //   predefinito e risorse di Planning senza dipendente sono esclusi, con i
@@ -37,6 +39,13 @@
 //   ore allocate/8 dei soli progetti con più di 16h (sotto è un segnaposto,
 //   null se nessuno supera la soglia), registrate = ore effettive/8.
 // - Fine per chiave = data fine più lontana tra i progetti con slot.
+// - timesheet.json (facoltativo, dal 17/12/2026): aggregate_records su
+//   account.analytic.line, domain [company_id=6, project_id!=false,
+//   employee_id!=false, date dal 1° del primo mese mostrato a fine mese corrente], groupby [employee_id,
+//   project_id, date:month], aggregates [unit_amount:sum]. Giornate spese =
+//   ore / 8 per persona e chiave progetto, solo dei dipendenti in Capacity;
+//   le ore sui progetti "Ferie" sono escluse (già sottratte dall'obiettivo
+//   tramite il Planning).
 //
 // Uso: node scripts/build-capacity-fixture.mjs <raw> <YYYY-MM-DD>
 
@@ -59,7 +68,8 @@ const isGeneric = (s) => /^(Da assegnare|Risorsa )/i.test(s);
 const [y0, m0] = dataAsOf.split("-").map(Number);
 const months = [];
 const wd = [];
-for (let i = 0; i < 12; i++) {
+const PAST_MONTHS = 2;
+for (let i = -PAST_MONTHS; i < 12; i++) {
   const d = new Date(Date.UTC(y0, m0 - 1 + i, 1));
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
@@ -95,6 +105,7 @@ function splitProjectName(name) {
 // --- Dipendenti ------------------------------------------------------------
 const employees = load("employees.json").records;
 const personByResource = new Map();
+const personByEmployee = new Map();
 const people = [];
 const noRole = [];
 // Ruoli fuori dalla Capacity (decisione del 16/12/2026): non fanno delivery.
@@ -113,6 +124,7 @@ for (const e of employees) {
   const goal = e.x_studio_obiettivo_giornate || null;
   const p = { name, ggsett: goal, roles: [role], avail: [], ferie: months.map(() => 0), generic: isGeneric(e.name) };
   personByResource.set(e.resource_id[0], p);
+  personByEmployee.set(e.id, p);
   people.push(p);
 }
 
@@ -168,8 +180,29 @@ for (const pr of projects) {
   b.reg = r1(b.reg + (pr.effective_hours || 0) / 8);
 }
 
+// --- Giornate spese (fogli ore) ------------------------------------------
+// [persona, mese, chiave progetto, giornate]
+let spent = null;
+try {
+  const ts = load("timesheet.json").groups;
+  const acc = new Map();
+  for (const g of ts) {
+    const person = g.employee_id && personByEmployee.get(g.employee_id[0]);
+    if (!person || !g.project_id || /Ferie/i.test(g.project_id[1])) continue;
+    const month = g["date:month"][0].slice(0, 7);
+    if (!monthIdx.has(month)) continue;
+    const { key, title } = splitProjectName(g.project_id[1]);
+    if (!(key in titles)) titles[key] = title;
+    const k = `${person.name}|${month}|${key}`;
+    acc.set(k, (acc.get(k) || 0) + g["unit_amount:sum"] / 8);
+  }
+  spent = [...acc].map(([k, d]) => [...k.split("|"), r1(d)]);
+} catch (e) {
+  if (e.code !== "ENOENT") throw e;
+}
+
 const [yy, mm, dd] = dataAsOf.split("-");
-const out = { months, wd, people, items, titles, budget, ends, asof: `${dd}/${mm}/${yy}` };
+const out = { months, wd, people, items, titles, budget, ends, asof: `${dd}/${mm}/${yy}`, ...(spent ? { spent } : {}) };
 mkdirSync(OUT_DIR, { recursive: true });
 const file = join(OUT_DIR, `${dataAsOf}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1));

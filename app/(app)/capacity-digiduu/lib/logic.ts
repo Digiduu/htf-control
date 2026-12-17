@@ -39,6 +39,10 @@ export interface Indexed {
   byPersonKey: Map<string, Map<string, PS[]>>;
   // chiave progetto -> persona -> mese
   byKeyPerson: Map<string, Map<string, PS[]>>;
+  // Giornate spese (fogli ore), stessi tre indici, una cifra per mese
+  spentByPerson: Map<string, number[]>;
+  spentByPersonKey: Map<string, Map<string, number[]>>;
+  spentByKeyPerson: Map<string, Map<string, number[]>>;
 }
 
 export function indexItems(doc: CapacityDoc): Indexed {
@@ -64,7 +68,26 @@ export function indexItems(doc: CapacityDoc): Indexed {
       row[i][state] += days;
     }
   }
-  return { byPerson, byPersonKey, byKeyPerson };
+  // Le spese su progetti senza giornate pianificate creano comunque la riga
+  // (vuota) del progetto, così compaiono nelle viste.
+  const spentByPerson = new Map<string, number[]>();
+  const spentByPersonKey = new Map<string, Map<string, number[]>>();
+  const spentByKeyPerson = new Map<string, Map<string, number[]>>();
+  const num = <K>(map: Map<K, number[]>, k: K) => {
+    let row = map.get(k);
+    if (!row) map.set(k, (row = Array.from({ length: n }, () => 0)));
+    return row;
+  };
+  for (const [person, month, key, days] of doc.spent || []) {
+    const i = mi.get(month);
+    if (i === undefined) continue;
+    cell(sub(byPersonKey, person), key);
+    cell(sub(byKeyPerson, key), person);
+    for (const row of [num(spentByPerson, person), num(sub(spentByPersonKey, person), key), num(sub(spentByKeyPerson, key), person)]) {
+      row[i] += days;
+    }
+  }
+  return { byPerson, byPersonKey, byKeyPerson, spentByPerson, spentByPersonKey, spentByKeyPerson };
 }
 
 export function sumRows(rows: PS[][], n: number): PS[] {
