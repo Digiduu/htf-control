@@ -32,11 +32,13 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
     return !!p && roleOf(p) === role;
   };
   const personRow = (name: string) => idx.byPerson.get(name) || emptyRow(n);
-  // Giornate spese (fogli ore): solo nel mese di generazione, cioè il mese in corso
+  // Mese in corso: i mesi prima sono consuntivo (pianificate / spese), i
+  // totali e il "da pianificare" contano solo dal mese in corso in avanti.
   const [, asofM, asofY] = doc.asof.split("/");
-  const ci = doc.spent ? doc.months.indexOf(`${asofY}-${asofM}`) : -1;
-  const spentSum = (rows: (number[] | undefined)[]) => rows.reduce((a, r) => a + (r?.[ci] || 0), 0);
-  const spentAt = (i: number, rows: (number[] | undefined)[]) => (i === ci ? spentSum(rows) : undefined);
+  const cur = Math.max(0, doc.months.indexOf(`${asofY}-${asofM}`));
+  const futTot = (row: PS[]) => row.reduce((a, c, i) => (i >= cur ? a + tot(c) : a), 0);
+  // Giornate spese (fogli ore): mesi passati e mese in corso
+  const spentAt = (i: number, rows: (number[] | undefined)[]) => (doc.spent && i <= cur ? rows.reduce((a, r) => a + (r?.[i] || 0), 0) : undefined);
 
   // --- Tooltip -------------------------------------------------------------
   function showTip(e: React.MouseEvent, title: string, rows: [string, string, string?][]) {
@@ -158,7 +160,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
     const visible = doc.people.filter((p) => roleOk(p.name)).filter((p) => !onlyAllocated || personRow(p.name).some((c) => tot(c) > EPS));
     const peak = (p: CapacityPerson) => {
       const row = personRow(p.name);
-      if (!p.ggsett) return row.reduce((a, c) => a + tot(c), 0) / 1000;
+      if (!p.ggsett) return futTot(row) / 1000;
       return Math.max(0, ...row.map((c, i) => tot(c) / Math.max(p.avail[i] || 0, 0.1)));
     };
     const sortPeak = (list: CapacityPerson[]) => [...list].sort((a, b) => peak(b) - peak(a) || a.name.localeCompare(b.name, "it"));
@@ -187,9 +189,9 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   }, [doc, idx, role, roles, onlyAllocated]);
 
   function totalCol(row: PS[], goals: (number | null)[]) {
-    const t = row.reduce((a, c) => a + tot(c), 0);
+    const t = futTot(row);
     const hasGoal = goals.some((g) => g !== null);
-    const g = goals.reduce<number>((a, x) => a + (x ?? 0), 0);
+    const g = goals.reduce<number>((a, x, i) => a + (i >= cur ? (x ?? 0) : 0), 0);
     const over = hasGoal && t - g > EPS ? t - g : 0;
     return (
       <td className={`${s.cell} ${over ? s.cellOver : ""}`}>
@@ -211,7 +213,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
     const id = `r:${p.name}`;
     const row = personRow(p.name);
     const projects = [...(idx.byPersonKey.get(p.name) || new Map<string, PS[]>()).entries()].sort(
-      (a, b) => b[1].reduce((x, c) => x + tot(c), 0) - a[1].reduce((x, c) => x + tot(c), 0)
+      (a, b) => futTot(b[1]) - futTot(a[1])
     );
     return (
       <Fragment key={id}>
@@ -237,7 +239,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                 </th>
                 {prow.map((c, i) => plainCell(c, doc.months[i], `${p.name} · ${key} · ${monthLong(doc.months[i])}`, [], null, spentAt(i, [idx.spentByPersonKey.get(p.name)?.get(key)])))}
                 <td className={s.cell}>
-                  <span className={`${s.num} ${s.big}`}>{fmt(prow.reduce((a, c) => a + tot(c), 0))}</span>
+                  <span className={`${s.num} ${s.big}`}>{fmt(futTot(prow))}</span>
                 </td>
               </tr>
             ))
@@ -267,7 +269,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
       const people = [...persons.entries()].filter(([name]) => roleOk(name));
       const row = sumRows(people.map(([, r]) => r), n);
       const allRow = sumRows([...persons.values()], n);
-      return { key, people, row, planned: row.reduce((a, c) => a + tot(c), 0), plannedAll: allRow.reduce((a, c) => a + tot(c), 0) };
+      return { key, people, row, planned: futTot(row), plannedAll: futTot(allRow) };
     });
     const visible = keys.filter((k) => !role || k.people.length).sort((a, b) => b.planned - a.planned || a.key.localeCompare(b.key, "it"));
     const codesWithSlots = new Set(keys.filter((k) => k.plannedAll > EPS).map((k) => codeOfKey(k.key)).filter(Boolean));
@@ -417,14 +419,21 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                 <th key={m}>
                   {monthShort(m)}
                   <small>{doc.wd[i]} gg lav.</small>
-                  {i === ci && <small>in corso · con spese</small>}
+                  {i === cur && <small>in corso{doc.spent ? " · con spese" : ""}</small>}
+                  {i < cur && <small>consuntivo{doc.spent ? " · con spese" : ""}</small>}
                 </th>
               ))}
               {view === "risorsa" ? (
-                <th>Totale</th>
+                <th>
+                  Totale
+                  <small>da {monthShort(doc.months[cur])}</small>
+                </th>
               ) : (
                 <>
-                  <th>Pianificate</th>
+                  <th>
+                    Pianificate
+                    <small>da {monthShort(doc.months[cur])}</small>
+                  </th>
                   <th>
                     Residuo
                     <small>(ord. − reg.)</small>
@@ -481,7 +490,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                     </span>
                   </th>
                   {projectView.total.map((c, i) => plainCell(c, doc.months[i], `Totale · ${monthLong(doc.months[i])}`, [], null, spentAt(i, projectView.visible.flatMap((k) => k.people.map(([name]) => idx.spentByKeyPerson.get(k.key)?.get(name))))))}
-                  <td className={`${s.cell} ${s.num} ${s.big}`}>{fmt(projectView.total.reduce((a, c) => a + tot(c), 0))}</td>
+                  <td className={`${s.cell} ${s.num} ${s.big}`}>{fmt(futTot(projectView.total))}</td>
                   <td />
                   <td />
                 </tr>
@@ -514,7 +523,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                       </tr>
                       {open.has(id) &&
                         [...k.people]
-                          .sort((a, b) => b[1].reduce((x, c) => x + tot(c), 0) - a[1].reduce((x, c) => x + tot(c), 0))
+                          .sort((a, b) => futTot(b[1]) - futTot(a[1]))
                           .map(([name, prow]) => {
                             const p = personByName.get(name);
                             return (
@@ -528,7 +537,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                                   )}
                                 </th>
                                 {prow.map((c, i) => resourceInProjectCell(name, c, i, k.key))}
-                                <td className={`${s.cell} ${s.num}`}>{fmt(prow.reduce((a, c) => a + tot(c), 0))}</td>
+                                <td className={`${s.cell} ${s.num}`}>{fmt(futTot(prow))}</td>
                                 <td />
                                 <td />
                               </tr>
@@ -583,9 +592,15 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
             Ruolo = &quot;Ruolo predefinito&quot; del dipendente nel Planning Odoo; chi non ce l&apos;ha non compare. Per ogni ruolo la prima riga somma le giornate
             assegnate di tutte le sue risorse e l&apos;obiettivo di chi ce l&apos;ha compilato.
           </li>
-          {ci >= 0 && (
+          {cur > 0 && (
             <li>
-              Spese = ore registrate nei fogli ore del mese in corso ÷ 8, su tutti i progetti tranne le ferie; verdi entro le giornate assegnate,
+              I mesi prima di quello in corso sono a consuntivo: giornate che erano pianificate e giornate spese. Totali, residuo e &quot;da pianificare&quot; contano
+              solo dal mese in corso in avanti.
+            </li>
+          )}
+          {!!doc.spent && (
+            <li>
+              Spese = ore registrate nei fogli ore ÷ 8 (mesi passati e mese in corso), su tutti i progetti tranne le ferie; verdi entro le giornate assegnate,
               rosse oltre. I progetti con ore registrate ma senza giornate in Planning compaiono con la sola riga delle spese.
             </li>
           )}

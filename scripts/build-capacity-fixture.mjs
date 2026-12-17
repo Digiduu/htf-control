@@ -20,8 +20,10 @@
 //   name, date_start, date, allocated_hours, effective_hours.
 //
 // Regole:
-// - 12 mesi dal mese della data di generazione, giorni lavorativi lun–ven
-//   (festività ignorate).
+// - 12 mesi dal mese della data di generazione, più i PAST_MONTHS mesi
+//   precedenti (dal 17/12/2026: consuntivo pianificate / spese), giorni
+//   lavorativi lun–ven (festività ignorate). Il domain di planning.json e di
+//   timesheet.json deve quindi partire dal 1° del primo mese passato.
 // - Giornate = ore allocate / 8. Slot senza risorsa scartati.
 // - Ruolo = default_planning_role_id del dipendente. Dipendenti senza ruolo
 //   predefinito e risorse di Planning senza dipendente sono esclusi, con i
@@ -39,7 +41,7 @@
 // - Fine per chiave = data fine più lontana tra i progetti con slot.
 // - timesheet.json (facoltativo, dal 17/12/2026): aggregate_records su
 //   account.analytic.line, domain [company_id=6, project_id!=false,
-//   employee_id!=false, date nel mese di generazione], groupby [employee_id,
+//   employee_id!=false, date dal 1° del primo mese mostrato a fine mese corrente], groupby [employee_id,
 //   project_id, date:month], aggregates [unit_amount:sum]. Giornate spese =
 //   ore / 8 per persona e chiave progetto, solo dei dipendenti in Capacity;
 //   le ore sui progetti "Ferie" sono escluse (già sottratte dall'obiettivo
@@ -66,7 +68,8 @@ const isGeneric = (s) => /^(Da assegnare|Risorsa )/i.test(s);
 const [y0, m0] = dataAsOf.split("-").map(Number);
 const months = [];
 const wd = [];
-for (let i = 0; i < 12; i++) {
+const PAST_MONTHS = 2;
+for (let i = -PAST_MONTHS; i < 12; i++) {
   const d = new Date(Date.UTC(y0, m0 - 1 + i, 1));
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth();
