@@ -69,10 +69,11 @@ const navItems = [
   {
     href: "/report-progetti-oriens",
     label: "Report Progetti Oriens",
-    // Stesso principio di "Sintesi Pipeline": riservata a chi ha visibilità
-    // "global" o è superadmin, controllo reale in requireGlobalVisibility()
-    // dentro la pagina e nella RLS della tabella.
+    // Riservata a chi ha visibilità "global" o è superadmin (report
+    // completo) e ai Project Leader, che vedono solo i progetti di cui sono
+    // responsabili: controllo reale dentro la pagina.
     requiresGlobal: true,
+    allowProjectLeader: true,
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -217,7 +218,10 @@ export default function Sidebar({
           : item.previewOnly === "oldPortfolio"
             ? canSeeOldPortfolio
             : canSeeReportAssistenza
-      : (!allowedHrefs || allowedHrefs.includes(item.href)) && (!item.requiresGlobal || role === "superadmin" || visibilityGroup === "global")
+      : (!allowedHrefs || allowedHrefs.includes(item.href)) && (!item.requiresGlobal ||
+          role === "superadmin" ||
+          visibilityGroup === "global" ||
+          ("allowProjectLeader" in item && item.allowProjectLeader && visibilityGroup === "project_leader"))
   );
 
   // Barra fissata aperta (default) o richiusa a sole icone: da richiusa si
