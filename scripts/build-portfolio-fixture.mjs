@@ -97,6 +97,11 @@ const statusById = new Map((optional("project_status.json")?.records || []).map(
 const tsEmployee = optional("ts_employee_month.json")?.groups || [];
 
 const m2oName = (v) => (v ? v[1] : null);
+// Nome persona per Planning e fogli ore: la stessa persona può comparire come
+// due dipendenti/risorse (es. "Erika Pettenuzzo" e "Erika Pettenuzzo
+// Digiduu", una per azienda). Senza il suffisso " Digiduu" le due righe si
+// uniscono in una sola.
+const personName = (v) => (v ? v[1].replace(/\s+Digiduu$/i, "").trim() : null);
 // Project Leader = "Responsabile progetto" del progetto (user_id), dal
 // 01/12/2026. Prima si usava il Project Leader del contatto cliente
 // (partner_project_leader_id, campo correlato del cliente), che assegnava
@@ -515,7 +520,7 @@ if (BY_ORDER) {
       const j = projGroup.get(r.project_id[0]);
       if (j != null && r.employee_id) {
         const month = r["date:month"][0].slice(0, 7);
-        const res = (assByRes[j][r.employee_id[1]] ||= {});
+        const res = (assByRes[j][personName(r.employee_id)] ||= {});
         res[month] = round((res[month] || 0) + r["unit_amount:sum"] / 8);
       }
       continue;
@@ -523,7 +528,7 @@ if (BY_ORDER) {
     const i = targetGroup(r.project_id?.[0], r.task_id?.[0], r["date:month"][0]);
     const month = r["date:month"][0].slice(0, 7);
     if (i == null || !r.employee_id) continue;
-    const res = (orderSpentByRes[i][r.employee_id[1]] ||= {});
+    const res = (orderSpentByRes[i][personName(r.employee_id)] ||= {});
     res[month] = round((res[month] || 0) + r["unit_amount:sum"] / 8);
   }
 }
@@ -536,7 +541,7 @@ for (const r of tsTaskEmployeeDraft || []) {
   if (r["date:month"][0].slice(0, 7) !== dataAsOf.slice(0, 7)) continue;
   const i = BY_ORDER ? targetGroup(pid, r.task_id?.[0], r["date:month"][0]) : projGroup.get(pid);
   if (i == null) continue;
-  const name = r.employee_id[1];
+  const name = personName(r.employee_id);
   draftByRes[i][name] = round((draftByRes[i][name] || 0) + r["unit_amount:sum"] / 8);
 }
 
@@ -672,7 +677,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
     .filter((s) => s.start_datetime.slice(0, 7) >= dataAsOf.slice(0, 7));
   const byRes = new Map();
   for (const s of future) {
-    const resource = m2oName(s.resource_id) || "Non assegnato";
+    const resource = personName(s.resource_id) || "Non assegnato";
     const role = ROLE_LABEL[m2oName(s.role_id)] || (m2oName(s.role_id) || "").toUpperCase() || null;
     const key = `${resource}|${role}`;
     if (!byRes.has(key)) byRes.set(key, { resource, role, days: {}, total: 0 });
@@ -696,7 +701,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
     .filter((s) => s.month < dataAsOf.slice(0, 7));
   const pastByRes = new Map();
   for (const s of past) {
-    const resource = m2oName(s.resource_id) || "Non assegnato";
+    const resource = personName(s.resource_id) || "Non assegnato";
     const role = ROLE_LABEL[m2oName(s.role_id)] || (m2oName(s.role_id) || "").toUpperCase() || null;
     if (!pastByRes.has(resource)) pastByRes.set(resource, { resource, role: role || "", days: {}, total: 0 });
     const r = pastByRes.get(resource);
@@ -735,7 +740,7 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
   else for (const r of tsEmployee) {
     if (!idSet.has(r.project_id?.[0]) || !r.employee_id) continue;
     const month = r["date:month"][0].slice(0, 7);
-    const name = r.employee_id[1];
+    const name = personName(r.employee_id);
     spentByResource[name] = spentByResource[name] || {};
     spentByResource[name][month] = round((spentByResource[name][month] || 0) + r["unit_amount:sum"] / 8);
   }
