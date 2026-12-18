@@ -8,9 +8,12 @@
 // File attesi in <raw>:
 // - planning.json: aggregate_records su planning.slot, domain
 //   [company_id=6, start_datetime >= 1° del mese corrente 00:00 Roma in UTC],
-//   groupby [resource_id, project_id, start_datetime:month, state],
-//   aggregates [allocated_hours:sum]. Il raggruppamento per mese lo fa Odoo
-//   nel fuso dell'utente (Europe/Rome), esattamente come la pivot del
+//   groupby [resource_id, project_id, start_datetime:month, state,
+//   x_studio_competenza], aggregates [allocated_hours:sum]. La competenza
+//   ("ambito", dal 18/12/2026) è un many2many: un turno con più competenze
+//   finirebbe in più gruppi, contato più volte (oggi nessuno ne ha più di una:
+//   verificare che la somma delle ore coincida con quella senza competenza).
+//   Il raggruppamento per mese lo fa Odoo nel fuso dell'utente (Europe/Rome), esattamente come la pivot del
 //   Planning: conta solo il mese di inizio dello slot, senza spezzarlo sui
 //   giorni (il Planning Digiduu usa "bucket" mensili di slot da 1 giorno).
 // - employees.json: hr.employee company_id=6, campi name, resource_id,
@@ -160,7 +163,10 @@ for (const g of groups) {
   titles[key] = title;
   keysWithSlots.add(key);
   if (g.project_id) projectIdsWithSlots.add(g.project_id[0]);
-  items.push([person.name, month, projName, g.state === "published" ? "p" : "s", r1(days), key, title]);
+  // Ambito = "Competenza" del turno (x_studio_competenza, dal 18/12/2026),
+  // "" se non indicata.
+  const ambito = g.x_studio_competenza ? g.x_studio_competenza[1].replace(/\s+/g, " ").trim() : "";
+  items.push([person.name, month, projName, g.state === "published" ? "p" : "s", r1(days), key, title, ambito]);
 }
 for (const p of people) {
   p.ferie = p.ferie.map(r1);

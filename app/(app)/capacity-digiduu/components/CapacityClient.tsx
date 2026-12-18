@@ -9,6 +9,7 @@ type View = "risorsa" | "progetto";
 type Tip = { x: number; y: number; title: string; rows: [string, string, string?][] } | null;
 
 const EPS = 0.05;
+const NONE_AMBITO = "__none";
 
 export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   const n = doc.months.length;
@@ -18,7 +19,20 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [tip, setTip] = useState<Tip>(null);
 
-  const idx = useMemo(() => indexItems(doc), [doc]);
+  // Ambito = competenza del turno di Planning. NONE_AMBITO = turni senza.
+  const [ambito, setAmbito] = useState<string>("");
+  const ambiti = useMemo(() => [...new Set(doc.items.map((it) => it[7] || ""))].filter(Boolean).sort((a, b) => a.localeCompare(b, "it")), [doc]);
+  const ambitoFilter = ambito === NONE_AMBITO ? "" : ambito || undefined;
+  // full = tutte le giornate (residuo mensile delle persone e "da
+  // pianificare" restano su tutto); idx = solo l'ambito scelto.
+  const full = useMemo(() => indexItems(doc), [doc]);
+  const idx = useMemo(() => (ambitoFilter === undefined ? full : indexItems(doc, ambitoFilter)), [doc, full, ambitoFilter]);
+  const ambitiByKey = useMemo(() => {
+    const m = new Map<string, Set<string>>();
+    for (const it of doc.items) if (it[7]) (m.get(it[5]) ?? m.set(it[5], new Set()).get(it[5])!).add(it[7]);
+    return m;
+  }, [doc]);
+  const ambitiLabel = (key: string) => [...(ambitiByKey.get(key) ?? [])].sort((a, b) => a.localeCompare(b, "it")).join(", ");
   const personByName = useMemo(() => new Map(doc.people.map((p) => [p.name, p])), [doc]);
   const roleOf = (p: CapacityPerson) => p.roles[0] || NO_ROLE;
   const roles = useMemo(() => {
@@ -38,7 +52,9 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   const cur = Math.max(0, doc.months.indexOf(`${asofY}-${asofM}`));
   const futTot = (row: PS[]) => row.reduce((a, c, i) => (i >= cur ? a + tot(c) : a), 0);
   // Giornate spese (fogli ore): mesi passati e mese in corso
-  const spentAt = (i: number, rows: (number[] | undefined)[]) => (doc.spent && i <= cur ? rows.reduce((a, r) => a + (r?.[i] || 0), 0) : undefined);
+  // (non con un ambito scelto: i fogli ore non hanno l'ambito)
+  const spentAt = (i: number, rows: (number[] | undefined)[]) =>
+    doc.spent && ambitoFilter === undefined && i <= cur ? rows.reduce((a, r) => a + (r?.[i] || 0), 0) : undefined;
 
   // --- Tooltip -------------------------------------------------------------
   function showTip(e: React.MouseEvent, title: string, rows: [string, string, string?][]) {
@@ -157,7 +173,9 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
 
   // --- Vista per risorsa -----------------------------------------------------
   const resourceView = useMemo(() => {
-    const visible = doc.people.filter((p) => roleOk(p.name)).filter((p) => !onlyAllocated || personRow(p.name).some((c) => tot(c) > EPS));
+    const visible = doc.people
+      .filter((p) => roleOk(p.name))
+      .filter((p) => (!onlyAllocated && ambitoFilter === undefined) || personRow(p.name).some((c) => tot(c) > EPS));
     const peak = (p: CapacityPerson) => {
       const row = personRow(p.name);
       if (!p.ggsett) return futTot(row) / 1000;
@@ -186,7 +204,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
       teamPeople: doc.people.filter((p) => !p.generic && p.ggsett && roleOk(p.name)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- roleOk/personRow dipendono solo da role, idx e doc
-  }, [doc, idx, role, roles, onlyAllocated]);
+  }, [doc, idx, role, roles, onlyAllocated, ambitoFilter]);
 
   function totalCol(row: PS[], goals: (number | null)[]) {
     const t = futTot(row);
@@ -235,6 +253,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                 <th className={s.stickyCol}>
                   <span className={s.name}>{key}</span>
                   {doc.titles[key] && <span className={s.sub}>{doc.titles[key]}</span>}
+                  {ambitiLabel(key) && <span className={s.subAmbito}>ambito: {ambitiLabel(key)}</span>}
                   {endLabel(key) ? <span className={s.sub}>{endLabel(key)}</span> : <span className={s.subNd}>fine non indicata</span>}
                 </th>
                 {prow.map((c, i) => plainCell(c, doc.months[i], `${p.name} · ${key} · ${monthLong(doc.months[i])}`, [], null, spentAt(i, [idx.spentByPersonKey.get(p.name)?.get(key)])))}
@@ -265,20 +284,22 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
 
   // --- Vista per progetto ----------------------------------------------------
   const projectView = useMemo(() => {
+    // plannedAll (per il "da pianificare") conta tutte le risorse e tutti gli
+    // ambiti, a prescindere dai filtri.
+    const plannedAllOf = (key: string) => futTot(sumRows([...(full.byKeyPerson.get(key)?.values() ?? [])], n));
     const keys = [...idx.byKeyPerson.entries()].map(([key, persons]) => {
       const people = [...persons.entries()].filter(([name]) => roleOk(name));
       const row = sumRows(people.map(([, r]) => r), n);
-      const allRow = sumRows([...persons.values()], n);
-      return { key, people, row, planned: futTot(row), plannedAll: futTot(allRow) };
+      return { key, people, row, planned: futTot(row), plannedAll: plannedAllOf(key) };
     });
     const visible = keys.filter((k) => !role || k.people.length).sort((a, b) => b.planned - a.planned || a.key.localeCompare(b.key, "it"));
-    const codesWithSlots = new Set(keys.filter((k) => k.plannedAll > EPS).map((k) => codeOfKey(k.key)).filter(Boolean));
+    const codesWithSlots = new Set([...full.byKeyPerson.keys()].filter((key) => plannedAllOf(key) > EPS).map(codeOfKey).filter(Boolean));
     const unplanned = Object.entries(doc.budget)
       .filter(([code, b]) => b.ord !== null && b.ord - b.reg > EPS && !codesWithSlots.has(code))
       .sort((a, b) => b[1].ord! - b[1].reg - (a[1].ord! - a[1].reg));
     return { visible, unplanned, total: sumRows(visible.map((k) => k.row), n) };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- roleOk dipende solo da role e doc
-  }, [doc, idx, role, n]);
+  }, [doc, idx, full, role, n]);
 
   function budgetCells(code: string | null, plannedAll: number) {
     const b = code ? doc.budget[code] : undefined;
@@ -318,7 +339,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
   function resourceInProjectCell(name: string, c: PS, i: number, key: string) {
     const p = personByName.get(name);
     const goal = p?.avail[i] ?? null;
-    const allAssigned = tot(personRow(name)[i]);
+    const allAssigned = tot((full.byPerson.get(name) || emptyRow(n))[i]);
     const extra: [string, string, string?][] = [];
     let below: ReactNode = null;
     if (goal !== null) {
@@ -372,6 +393,20 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
             ))}
           </select>
         </label>
+        {ambiti.length > 0 && (
+          <label>
+            Ambito
+            <select value={ambito} onChange={(e) => setAmbito(e.target.value)}>
+              <option value="">Tutti gli ambiti</option>
+              {ambiti.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+              <option value={NONE_AMBITO}>Senza ambito</option>
+            </select>
+          </label>
+        )}
         {view === "risorsa" && (
           <label>
             <input type="checkbox" checked={onlyAllocated} onChange={(e) => setOnlyAllocated(e.target.checked)} />
@@ -508,6 +543,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                             {doc.titles[k.key] ? `${doc.titles[k.key]} · ` : ""}
                             {k.people.length} {k.people.length === 1 ? "risorsa" : "risorse"}
                           </span>
+                          {ambitiLabel(k.key) && <span className={s.subAmbito}>ambito: {ambitiLabel(k.key)}</span>}
                           {end ? (
                             <span className={late ? s.subOver : s.sub}>
                               {end}
@@ -546,7 +582,7 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
                     </Fragment>
                   );
                 })}
-                {!role && projectView.unplanned.length > 0 && (
+                {!role && ambitoFilter === undefined && projectView.unplanned.length > 0 && (
                   <>
                     {groupHeader("Con residuo ma nessuna giornata in Planning Odoo", projectView.unplanned.length)}
                     {projectView.unplanned.map(([code, b]) => (
@@ -602,6 +638,13 @@ export default function CapacityClient({ doc }: { doc: CapacityDoc }) {
             <li>
               Spese = ore registrate nei fogli ore ÷ 8 (mesi passati e mese in corso), su tutti i progetti tranne le ferie; verdi entro le giornate assegnate,
               rosse oltre. I progetti con ore registrate ma senza giornate in Planning compaiono con la sola riga delle spese.
+            </li>
+          )}
+          {ambiti.length > 0 && (
+            <li>
+              Ambito = campo &quot;Competenza&quot; del turno nel Planning Odoo. Con un ambito scelto si vedono solo le giornate di quell&apos;ambito (e le
+              persone e i progetti che ne hanno); il residuo mensile delle persone (res. / sfora) e il &quot;da pianificare&quot; restano calcolati su tutte le
+              giornate. Le spese non si mostrano, perché i fogli ore non hanno l&apos;ambito.
             </li>
           )}
           <li>Giorni lavorativi: lunedì–venerdì, festività non considerate. Il filtro Ruolo non cambia il residuo mensile di una persona, che resta calcolato su tutti i suoi progetti.</li>

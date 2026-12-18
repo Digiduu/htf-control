@@ -284,6 +284,13 @@
   font-size: 11.5px;
   margin-left: 14px;
 }
+.subAmbito {
+  display: block;
+  color: #6d28d9;
+  font-size: 11.5px;
+  font-weight: 600;
+  margin-left: 14px;
+}
 .subNd {
   display: block;
   color: var(--muted);

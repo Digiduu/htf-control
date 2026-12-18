@@ -2,8 +2,9 @@
 // scripts/build-capacity-fixture.mjs (regole di calcolo descritte lì).
 
 // [persona, mese YYYY-MM, nome progetto Odoo, "p" pubblicate | "s" bozza,
-//  giornate, chiave "DD10340 · AMG", titolo]
-export type CapacityItem = [string, string, string, "p" | "s", number, string, string];
+//  giornate, chiave "DD10340 · AMG", titolo, ambito (competenza del turno,
+//  "" se non indicata; assente nelle generazioni prima del 18/12/2026)]
+export type CapacityItem = [string, string, string, "p" | "s", number, string, string, string?];
 
 export interface CapacityPerson {
   name: string;

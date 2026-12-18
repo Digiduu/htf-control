@@ -45,7 +45,9 @@ export interface Indexed {
   spentByKeyPerson: Map<string, Map<string, number[]>>;
 }
 
-export function indexItems(doc: CapacityDoc): Indexed {
+// ambito: se indicato, solo le giornate di quell'ambito ("" = senza ambito) e
+// niente spese (i fogli ore non hanno l'ambito, non si possono attribuire).
+export function indexItems(doc: CapacityDoc, ambito?: string): Indexed {
   const n = doc.months.length;
   const mi = new Map(doc.months.map((m, i) => [m, i]));
   const byPerson = new Map<string, PS[]>();
@@ -61,9 +63,10 @@ export function indexItems(doc: CapacityDoc): Indexed {
     if (!m) map.set(k, (m = new Map()));
     return m;
   };
-  for (const [person, month, , state, days, key] of doc.items) {
+  for (const [person, month, , state, days, key, , amb] of doc.items) {
     const i = mi.get(month);
     if (i === undefined) continue;
+    if (ambito !== undefined && (amb || "") !== ambito) continue;
     for (const row of [cell(byPerson, person), cell(sub(byPersonKey, person), key), cell(sub(byKeyPerson, key), person)]) {
       row[i][state] += days;
     }
@@ -78,7 +81,7 @@ export function indexItems(doc: CapacityDoc): Indexed {
     if (!row) map.set(k, (row = Array.from({ length: n }, () => 0)));
     return row;
   };
-  for (const [person, month, key, days] of doc.spent || []) {
+  for (const [person, month, key, days] of ambito !== undefined ? [] : doc.spent || []) {
     const i = mi.get(month);
     if (i === undefined) continue;
     cell(sub(byPersonKey, person), key);
