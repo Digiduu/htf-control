@@ -679,9 +679,12 @@ for (const [bi, { padre, members, ids, soIds }] of bucketList.entries()) {
   for (const s of future) {
     const resource = personName(s.resource_id) || "Non assegnato";
     const role = ROLE_LABEL[m2oName(s.role_id)] || (m2oName(s.role_id) || "").toUpperCase() || null;
-    const key = `${resource}|${role}`;
-    if (!byRes.has(key)) byRes.set(key, { resource, role, days: {}, total: 0 });
-    const r = byRes.get(key);
+    // Una riga per persona: se è pianificata con più ruoli sullo stesso
+    // progetto (es. Business Analyst e App Specialist) i ruoli si uniscono
+    // nell'etichetta ("BUSINESS ANALYST / APP SPECIALIST").
+    if (!byRes.has(resource)) byRes.set(resource, { resource, role, days: {}, total: 0 });
+    const r = byRes.get(resource);
+    if (role && r.role !== role && !(r.role || "").split(" / ").includes(role)) r.role = r.role ? `${r.role} / ${role}` : role;
     const month = s.start_datetime.slice(0, 7);
     const days = (s.allocated_hours || 0) / 8;
     r.days[month] = round((r.days[month] || 0) + days);
